@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Toolchain versions
+        run: clang++ --version && g++ --version
+      - name: Build
+        run: cargo build --verbose
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test
+      - name: File length rule (<= 400 lines)
+        run: |
+          long=$(find src tests examples -type f -exec wc -l {} + | awk '$2 != "total" && $1 > 400')
+          if [ -n "$long" ]; then echo "$long"; exit 1; fi
