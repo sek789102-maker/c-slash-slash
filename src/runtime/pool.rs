@@ -1,6 +1,7 @@
 //! Persistent thread pool: workers are created once, spin briefly between parallel
 //! regions and then park on a condition variable. Jobs are claimed with one 64-bit CAS on
-//! (generation, next index), so stale workers can never run a job of the next region.
+//! (generation, next index), so stale workers can never run a job of the next region; a
+//! finished region is closed (index = CLOSED) before the next one is set up.
 
 pub const POOL: &str = r#"
 namespace c2rt {
@@ -53,6 +54,12 @@ public:
         work(gen);
         in_pool() = false;
         while (done_.load(std::memory_order_acquire) < njobs) C2_PAUSE();
+        // Close the region before the next one rewrites job_/ctx_/njobs_: a worker still
+        // holding a stale (gen, idx) must not pass the bounds check against the NEXT
+        // region's njobs_ and claim one of its jobs (found by ASan: a GEMM buffer was
+        // freed while such a job still ran). CLOSED >= any njobs, and the CAS from a
+        // stale value fails because the state changed.
+        state_.store((gen << 32) | CLOSED, std::memory_order_release);
     }
     ~Pool() {
         {
@@ -65,6 +72,7 @@ public:
 
 private:
     using Job = void (*)(void*, unsigned);
+    static constexpr std::uint64_t CLOSED = 0xffffffffu;
     template <class F>
     static void trampoline(void* ctx, unsigned j) { (*static_cast<F*>(ctx))(j); }
 

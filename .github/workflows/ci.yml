@@ -58,6 +58,24 @@ jobs:
           C2_FUZZ_ITERS: 20
           C2_FUZZ_SEED: ${{ github.run_number }}
 
+  # Generated code under sanitizers (found a thread-pool use-after-free that plain tests
+  # only hit now and then on 3-core macOS runners).
+  sanitizers:
+    name: sanitizers (${{ matrix.os }}, ${{ matrix.kind }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, kind: address, runs: 3 }
+          - { os: macos-latest, kind: address, runs: 3 }
+          - { os: ubuntu-latest, kind: thread, runs: 1 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build
+      - run: scripts/sanitize.sh ${{ matrix.kind }} ${{ matrix.runs }}
+
   # Native macOS (Apple Clang, ARM64) and Windows (MinGW g++). Not yet verified on real
   # machines by the maintainers, so failures are reported but do not block merging.
   native:

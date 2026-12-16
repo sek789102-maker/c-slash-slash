@@ -1,0 +1,26 @@
+// Thread-pool race (found by ASan in CI on macOS/Windows): a worker holding a stale
+// (generation, index) could claim a job of the NEXT parallel region while the main
+// thread was still publishing it, so run() returned early and a GEMM buffer was used
+// after free. Many back-to-back regions with different job counts, checked exactly.
+// expect: true
+var ok = true;
+for it in 0..400 {
+    let n = 32 + (it % 7) * 16;
+    var a: tensor<f32, [?, ?]> = zeros(n, n);
+    var b: tensor<f32, [?, ?]> = zeros(n, n);
+    for i in 0..n {
+        for j in 0..n {
+            a[i, j] = ((i + j + it) % 5) as f32;
+            b[i, j] = ((i * 3 + j) % 4) as f32;
+        }
+    }
+    let c = a @ b;
+    var want: f32 = 0.0;
+    let r = it % n;
+    for k in 0..n { want += a[r, k] * b[k, n - 1]; }
+    if c[r, n - 1] != want { ok = false; }
+    var s: i64 = 0;
+    parallel for i in 0..n * 4 reduce(+: s) { s += i; }
+    if s != (n * 4) * (n * 4 - 1) / 2 { ok = false; }
+}
+print(ok);
