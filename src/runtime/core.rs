@@ -21,7 +21,11 @@ pub const CORE: &str = r#"
 #include <utility>
 
 #if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
 #include <malloc.h>
+// Byte-identical output on every platform: no "\n" -> "\r\n" translation.
+inline const int c2_binary_stdout = (_setmode(_fileno(stdout), _O_BINARY), 0);
 #endif
 #if defined(__APPLE__)
 #define C2_SYM(name) "_" name
