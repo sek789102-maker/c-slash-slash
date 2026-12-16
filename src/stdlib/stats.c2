@@ -1,6 +1,7 @@
 // std/stats.c2 — statistics and losses over f32 vectors (`tensor<f32, [?]>`).
 // Accumulation is in f64 so long vectors stay accurate.
 
+/// Arithmetic mean (0 for an empty vector).
 fn mean(x: &tensor<f32, [?]>) -> f64 {
     let n = shape(x, 0);
     if n == 0 { return 0.0; }
@@ -22,6 +23,7 @@ fn variance(x: &tensor<f32, [?]>) -> f64 {
     return s / n as f64;
 }
 
+/// Population standard deviation.
 fn stddev(x: &tensor<f32, [?]>) -> f64 {
     return sqrt(variance(x));
 }

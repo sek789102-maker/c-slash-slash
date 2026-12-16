@@ -28,7 +28,7 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
    (atomics are exempt). All parallel backends must give identical results.
 9. `cargo test` and `cargo clippy --all-targets` must be clean before every commit.
 
-## Architecture (v0.3)
+## Architecture (v0.4)
 
 ```
  main.c2 + imports ─► Lexer ─► Parser ─► AST ─► Sema ─► typed AST
@@ -46,8 +46,13 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
 
 | Module             | Responsibility                                                        |
 |--------------------|-----------------------------------------------------------------------|
-| `src/main.rs`      | CLI (`build / run / emit`, flags)                                     |
-| `src/driver.rs`    | Module loading (`import`), pipeline, host compiler & backend choice    |
+| `src/lib.rs`       | The compiler as a library (used by the CLI, tests and fuzzers); `check_source` |
+| `src/main.rs`      | CLI (`build / run / emit`, flags; dispatches tool commands)           |
+| `src/tools.rs`     | CLI developer tools: `fmt`, `check`, `new`, `fetch`, `update`, package builds |
+| `src/driver.rs`    | Module loading (`import`), pipeline, host compiler & backend choice, `-march/-mcpu=native` probe |
+| `src/pkg/`         | Package manager: `c2.toml` (TOML subset parser), dependencies, git fetch, `c2.lock`, import resolution |
+| `src/stdlib/`      | Standard library modules (`*.c2`, embedded with `include_str!`)        |
+| `src/fmt/`         | Formatter: lossless tokens (`lexer::tokenize_raw`) → token roles → printer |
 | `src/source.rs`    | Source map: file table used by spans, diagnostics and `#line`          |
 | `src/token.rs`     | Tokens and spans (`file:line:col`)                                     |
 | `src/lexer/`       | Source text → tokens                                                  |
@@ -58,10 +63,11 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
 | `src/ir/`          | Tensor-expression IR: lowering from typed AST, kernel fusion          |
 | `src/codegen/`     | Typed AST + fused kernels → C++20 / CUDA source                        |
 | `src/runtime/`     | Header-only C++ runtime embedded in the output (print, f16/bf16, thread pool, tensors, GEMM micro-kernel, NN ops, GPU emulation) |
-| `src/diagnostics.rs` | Error type and rendering                                             |
+| `src/diagnostics.rs` | Error type (message, span, notes, help) and rendering (snippet, caret, colors), `suggest` ("did you mean") |
 
 ### Language surface (v0.3)
-- **Items:** `fn`, `inline fn`, `@kernel fn`, `struct`, `const`, `import "file.c2";`,
+- **Items:** `fn`, `inline fn`, `@kernel fn`, `struct`, `const`, `import "file.c2";`
+  (also `import "std/x.c2"` and `import "dependency"`),
   `extern "C" fn name(...) -> T;`. Top-level statements of the main file form `main`.
 - **Statements:** `let`/`var`, assignment (`= += -= *= /= %= &= |= ^= <<= >>=`),
   `if / else if / else`, `while`, `for` / `simd for` / `parallel for` (+ `reduce`),
@@ -117,25 +123,47 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
 - GELU / sigmoid / softmax use a vectorizable `exp` (relative error ~2e-7);
   the scalar `exp`, `tanh`, ... builtins call libm.
 
+### Developer tools (v0.4)
+- Diagnostics: snippet + caret underline, `note:` with secondary spans (e.g. where a
+  value was moved), `help:` with "did you mean" (Levenshtein over names in scope).
+- `c2c fmt`: keeps the author's line structure, normalizes indentation/spacing, never
+  changes the token stream (checked by tests and the fuzzer).
+- Packages: `c2.toml`, path/git dependencies, `c2.lock` with exact commits, imports
+  resolved by `pkg::resolve_import` (`std/` → embedded stdlib, dependency name → its
+  `lib`, otherwise relative path).
+- Portability: Windows uses `_aligned_malloc` and maps `/tmp/` save/load paths to
+  `%TEMP%`; `.exe` suffixes; `--portable` for cross-compiling.
+
 ### Measured (4-core Xeon @ 2.1 GHz, AVX-512, clang++ 18)
 - `a @ b` 1024³ f32: ~230 GFLOP/s (hand-written parallel+simd loops: ~33 GFLOP/s).
 - `examples/transformer_hw_control.c2` (seq 128, d 256, 8 heads, FFN 1024, f32 attention
   + f16 FFN): ~1.7 ms per block, ~125 GFLOP/s.
 - ThreadSanitizer (g++) is clean on the pool, GEMM, NN ops and the emulated GPU grid.
+- `bench/` (same loops, same compiler and flags, aligned buffers): C// within ±3% of
+  C++, Rust 1.0–1.2x, pure Python 30–650x slower; NumPy BLAS beats the built-in `@` at
+  512³ (0.8 vs 1.3 ms).
 
 ## Roadmap
 - v0.1: variables, arithmetic, print. v0.2: static tensors, simd/parallel loops.
-- **v0.3 (current, done):** full core language, pointers/volatile/atomics/FFI/IO,
-  f16/bf16, dynamic tensors & views, tensor IR with fusion, GEMM micro-kernel, thread
-  pool, GPU kernel syntax (CPU emulation + CUDA emission), transformer example.
-- Next: lifetime checking for views, generics, autodiff, LLVM/MLIR native backend,
-  real-GPU CI, tensor-core / AMX kernels.
+- v0.3: full core language, pointers/volatile/atomics/FFI/IO, f16/bf16, dynamic
+  tensors & views, tensor IR with fusion, GEMM micro-kernel, thread pool, GPU kernel
+  syntax (CPU emulation + CUDA emission), transformer example.
+- **v0.4 (current, done):** readable diagnostics, formatter, `check`, package manager,
+  standard library, docs, VS Code / Vim support; regression, fuzz (incl. differential),
+  cross-platform (AArch64/QEMU, Windows/MinGW) tests; cross-language benchmark.
+- Next: language server, lifetime checking for views, generics, autodiff, LLVM/MLIR
+  native backend, real-GPU CI, tensor-core / AMX kernels, faster GEMM at small sizes.
 
 ## Workflow
 - Build: `cargo build --release`; test: `cargo test`; lint: `cargo clippy --all-targets`
 - Run: `cargo run --release -- run examples/hello.c2`
-- Examples: `hello`, `lang_tour` (+ `lib/geometry.c2`), `tensor_ops`, `gpu_saxpy`;
+- Examples: `hello`, `lang_tour` (+ `lib/geometry.c2`), `tensor_ops`, `gpu_saxpy`, `stdlib_tour`;
   benchmarks: `ai_bench`, `transformer_hw_control`. Expected outputs: `tests/expected/`.
 - Tests: unit tests next to each module (`lexer/tests.rs`, `parser/tests.rs`,
-  `sema/tests/`, `ir/tests.rs`, `codegen/tests.rs`); end-to-end in `tests/*.rs`.
+  `sema/tests/`, `ir/tests.rs`, `codegen/tests.rs`, `fmt/tests.rs`, `pkg/tests.rs`);
+  end-to-end in `tests/*.rs`; regression programs in `tests/regression/`; fuzzing in
+  `tests/fuzz.rs` (`C2_FUZZ_ITERS`, `C2_FUZZ_SEED`); cross builds: `scripts/cross_check.sh`;
+  benchmark: `python3 bench/run.py`. Details: `docs/testing.md`.
+- Every fixed bug gets a `tests/regression/*.c2`; stdlib changes need `///` docs and
+  `python3 scripts/gen_stdlib_docs.py`; new keywords/builtins go into `editors/` grammars.
 - Inspect output: `c2c emit file.c2` (C++), `c2c emit --target cuda`, `c2c emit --ir` (fusion plan)

@@ -104,3 +104,24 @@ fn cross_language_benchmark_program_compiles() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(c2c(&["fmt", "--check", &format!("{root}/bench")]).status.code(), Some(0));
 }
+
+#[test]
+fn check_type_checks_without_building_and_fmt_reads_stdin() {
+    let bad = scratch("check/bad.c2", "let count = 1;\nprint(cout);\n");
+    let out = c2c(&["check", bad.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("did you mean `count`?"), "{}", stderr(&out));
+    let root = env!("CARGO_MANIFEST_DIR");
+    assert!(c2c(&["check", &format!("{root}/examples/transformer_hw_control.c2")]).status.success());
+
+    use std::io::Write;
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_c2c"))
+        .args(["fmt", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"let x=1+2 ;").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(stdout(&out), "let x = 1 + 2;\n");
+}

@@ -16,7 +16,7 @@ mod tensor_ops;
 #[cfg(test)]
 mod tests;
 
-pub use call::UNARY_MATH;
+pub use call::{builtin_names, UNARY_MATH};
 
 use crate::ast::{DimExpr, LoopMode, Program, TypeExpr};
 use crate::diagnostics::{err, Result};

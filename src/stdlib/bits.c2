@@ -1,22 +1,27 @@
 // std/bits.c2 — bit manipulation and memory-mapped register helpers for hardware
 // control. Register helpers take a `*volatile u32` register base.
 
+/// A mask with only bit `n` set.
 fn bit(n: u32) -> u32 {
     return (1 as u32) << n;
 }
 
+/// Is bit `n` of `value` set?
 fn bit_test(value: u32, n: u32) -> bool {
     return (value >> n) & 1 == 1;
 }
 
+/// `value` with bit `n` set.
 fn bit_set(value: u32, n: u32) -> u32 {
     return value | bit(n);
 }
 
+/// `value` with bit `n` cleared.
 fn bit_clear(value: u32, n: u32) -> u32 {
     return value & ~bit(n);
 }
 
+/// `value` with bit `n` flipped.
 fn bit_toggle(value: u32, n: u32) -> u32 {
     return value ^ bit(n);
 }
@@ -38,6 +43,7 @@ fn field_set(value: u32, lo: u32, width: u32, field: u32) -> u32 {
     return (value & ~m) | ((field << lo) & m);
 }
 
+/// Number of set bits.
 fn popcount(value: u32) -> u32 {
     var v = value;
     var n: u32 = 0;
@@ -48,12 +54,14 @@ fn popcount(value: u32) -> u32 {
     return n;
 }
 
+/// Rotate left by `n` bits.
 fn rotl(value: u32, n: u32) -> u32 {
     let s = n & 31;
     if s == 0 { return value; }
     return (value << s) | (value >> (32 - s));
 }
 
+/// Rotate right by `n` bits.
 fn rotr(value: u32, n: u32) -> u32 {
     return rotl(value, 32 - (n & 31));
 }
@@ -63,6 +71,7 @@ fn reg_write_field(regs: *volatile u32, index: i64, lo: u32, width: u32, field: 
     regs[index] = field_set(regs[index], lo, width, field);
 }
 
+/// Reads bits lo..lo+width of register `index`.
 fn reg_read_field(regs: *volatile u32, index: i64, lo: u32, width: u32) -> u32 {
     return field_get(regs[index], lo, width);
 }

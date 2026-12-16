@@ -29,7 +29,7 @@ jobs:
       - name: Tests (unit, integration, regression, fuzz smoke)
         run: cargo test
       - name: Formatting of .c2 sources
-        run: ./target/debug/c2c fmt --check examples src/stdlib tests/regression
+        run: ./target/debug/c2c fmt --check examples src/stdlib tests/regression bench
       - name: File length rule (<= 400 lines)
         run: |
           long=$(find src tests examples -type f -exec wc -l {} + | awk '$2 != "total" && $1 > 400')

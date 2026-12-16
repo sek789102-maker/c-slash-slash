@@ -23,7 +23,7 @@ fn lcm(a: i64, b: i64) -> i64 {
     return abs(a / gcd(a, b) * b);
 }
 
-/// `base` to the power `exp` by squaring (wraps on overflow).
+/// `base` to the power `exp` (exp >= 0) by squaring.
 fn ipow(base: i64, exp: i64) -> i64 {
     var result: i64 = 1;
     var b = base;
@@ -45,6 +45,7 @@ fn isqrt(n: i64) -> i64 {
     return x;
 }
 
+/// Primality by trial division (fine up to ~1e12).
 fn is_prime(n: i64) -> bool {
     if n < 2 { return false; }
     if n % 2 == 0 { return n == 2; }
@@ -56,10 +57,12 @@ fn is_prime(n: i64) -> bool {
     return true;
 }
 
+/// `x` limited to [lo, hi].
 fn clamp(x: f64, lo: f64, hi: f64) -> f64 {
     return min(max(x, lo), hi);
 }
 
+/// Integer `x` limited to [lo, hi].
 fn clamp_int(x: i64, lo: i64, hi: i64) -> i64 {
     return min(max(x, lo), hi);
 }
@@ -69,10 +72,12 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
     return a + (b - a) * t;
 }
 
+/// Degrees to radians.
 fn radians(degrees: f64) -> f64 {
     return degrees * PI / 180.0;
 }
 
+/// Radians to degrees.
 fn degrees(radians: f64) -> f64 {
     return radians * 180.0 / PI;
 }

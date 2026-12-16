@@ -1,0 +1,108 @@
+{
+  "name": "c-slash-slash",
+  "displayName": "C// (C-Slash-Slash)",
+  "description": "Syntax highlighting, formatting and error navigation for the C// language (.c2)",
+  "version": "0.4.0",
+  "publisher": "c-slash-slash",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sek789102-maker/c-slash-slash"
+  },
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Formatters"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:c2"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "c2",
+        "aliases": [
+          "C//",
+          "C-Slash-Slash",
+          "c2"
+        ],
+        "extensions": [
+          ".c2"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "c2",
+        "scopeName": "source.c2",
+        "path": "./syntaxes/c2.tmLanguage.json"
+      },
+      {
+        "scopeName": "markdown.c2.codeblock",
+        "path": "./syntaxes/c2.markdown.json",
+        "injectTo": [
+          "text.html.markdown"
+        ],
+        "embeddedLanguages": {
+          "meta.embedded.block.c2": "c2"
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "c2c",
+        "owner": "c2",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^(.*\\.c2):(\\d+):(\\d+):\\s+(error|warning):\\s+(.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "message": 5
+        }
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "c2c",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": [
+              "build",
+              "run",
+              "fmt"
+            ],
+            "description": "c2c sub-command"
+          }
+        }
+      }
+    ],
+    "configuration": {
+      "title": "C//",
+      "properties": {
+        "c2.path": {
+          "type": "string",
+          "default": "c2c",
+          "description": "Path to the c2c compiler"
+        },
+        "c2.formatOnSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "Run `c2c fmt` when saving .c2 files"
+        }
+      }
+    }
+  }
+}

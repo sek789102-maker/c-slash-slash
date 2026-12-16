@@ -19,10 +19,18 @@ Thanks for helping! The project rules (from [`CLAUDE.md`](CLAUDE.md)):
 cargo build
 cargo test
 cargo clippy --all-targets
+./target/debug/c2c fmt --check examples src/stdlib tests/regression bench
 ```
 
 Unit tests live next to each module (`src/*/tests.rs`, `src/sema/tests/`); end-to-end tests
-are in `tests/*.rs`, with expected example outputs in `tests/expected/`.
+are in `tests/*.rs`, with expected example outputs in `tests/expected/`. See
+[docs/testing.md](docs/testing.md) for the regression, fuzz, cross-platform and
+benchmark suites.
+
+* **Fixed a bug?** Add a `tests/regression/<name>.c2` file reproducing it.
+* **Changed the standard library?** Document functions with `///` comments and run
+  `python3 scripts/gen_stdlib_docs.py`.
+* **New keyword or builtin?** Add it to both editor grammars in `editors/` (a test checks).
 
 Please open an issue to discuss larger changes (new syntax, new backends) before sending a
 pull request.

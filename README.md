@@ -24,7 +24,7 @@ regs[0] = atomic_load(hits) as u32;
 print("multiples of 7:", regs[0]);
 ```
 
-## Features (v0.3)
+## Features (v0.4)
 
 - **Core language:** `fn` / `inline fn`, `struct`, `&T` / `&mut T`, `if/while/for`,
   `break/continue/return`, `import "file.c2";`, ownership with compile-time
@@ -39,8 +39,14 @@ print("multiples of 7:", regs[0]);
   (~230 GFLOP/s f32 on 4 cores), race-free `parallel for` / `simd for` with `reduce`.
 - **GPU:** `@kernel fn`, `launch k[grid, block](...)`, `device<T>`; emulated on the CPU by
   default, or emitted as CUDA C++ with `--target cuda`.
-- **Diagnostics & debugging:** `file:line:col` errors with carets, `#line` directives,
-  `--debug` runtime bounds checks.
+- **Developer experience:** errors with source snippets, notes and "did you mean"
+  suggestions; `c2c fmt` formatter; `c2c check`; packages (`c2.toml`, path and git
+  dependencies, `c2.lock`); a standard library (`std/math`, `std/random`, `std/stats`,
+  `std/bits`, `std/time`); VS Code and Vim support; `#line` directives and `--debug`
+  bounds checks.
+- **Testing:** unit, integration, regression and fuzz tests (including differential
+  testing against a reference evaluator), AArch64 and Windows cross-builds in CI, and a
+  fair benchmark against C++, Rust and Python.
 
 ## Quick start
 
@@ -48,13 +54,33 @@ Requirements: Rust (stable), and `clang++` or `g++` with C++20 support.
 
 ```bash
 cargo build --release
-./target/release/c2c run examples/hello.c2
-./target/release/c2c run examples/transformer_hw_control.c2
-./target/release/c2c emit --ir examples/tensor_ops.c2       # fusion plan
-./target/release/c2c emit --target cuda examples/gpu_saxpy.c2 # CUDA C++
+export PATH="$PWD/target/release:$PATH"
+c2c new hello && (cd hello && c2c run)          # a new package
+c2c run examples/hello.c2
+c2c run examples/transformer_hw_control.c2
+c2c emit --ir examples/tensor_ops.c2            # fusion plan
+c2c emit --target cuda examples/gpu_saxpy.c2    # CUDA C++
+c2c fmt --check examples                        # formatter
 ```
 
-`c2c --help` lists all options (`--debug`, `--openmp`, `-l lib`, `--cxx`, `--portable`, ...).
+Documentation: [guide](docs/guide.md) · [language reference](docs/reference.md) ·
+[standard library](docs/stdlib.md) · [CLI](docs/cli.md) · [packages](docs/packages.md) ·
+[editors](docs/editors.md) · [testing](docs/testing.md).
+
+## Benchmark (same algorithms, same conditions)
+
+Median ms on a 4-core Xeon (AVX-512), clang++ 18 for C// and C++. Full table, method and
+how to run it on your machine: [bench/](bench/README.md).
+
+| workload | C// | C++ | Rust | Python | NumPy |
+|---|---:|---:|---:|---:|---:|
+| matmul 512, loops, 1 thread | 7.9 | 8.1 | 9.4 | 5246 | — |
+| matmul 512, loops, all cores | 2.5 | 2.6 | 2.8 | — | — |
+| matmul 512, best tool (`@` / BLAS) | 1.3 | — | — | — | 0.8 |
+| saxpy + relu, 1M x 10 | 3.1 | 3.2 | 3.2 | 764 | 34 |
+
+The same loops run at C++ speed, and the built-in `@` is about 6x faster than
+hand-written loops. NumPy's BLAS is still faster than C//'s GEMM at this size.
 
 ## Examples
 
@@ -66,6 +92,7 @@ cargo build --release
 | `examples/gpu_saxpy.c2` | `@kernel`, `launch`, device buffers |
 | `examples/ai_bench.c2` | hand-written parallel loops vs the built-in GEMM |
 | `examples/transformer_hw_control.c2` | MHSA + FFN (f32/f16) driving simulated hardware registers |
+| `examples/stdlib_tour.c2` | the standard library: math, PCG32 random, stats, register fields, timing |
 
 ## Architecture
 
@@ -80,8 +107,8 @@ measured results and roadmap.
 ## Contributing
 
 Contributions are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md). Good first areas:
-lifetime checking for views, generics, autodiff, an LLVM/MLIR backend, real-GPU CI,
-tensor-core / AMX kernels.
+more stdlib modules, a language server, lifetime checking for views, generics, autodiff,
+an LLVM/MLIR backend, real-GPU CI, tensor-core / AMX kernels.
 
 ## License
 

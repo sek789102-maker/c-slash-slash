@@ -1,6 +1,7 @@
 // std/random.c2 — fast, reproducible pseudo-random numbers (PCG32, O'Neill 2014).
 // Not for cryptography.
 
+/// PCG32 generator state: create with `rng_new` or `rng_seeded`, pass as `&mut`.
 struct Rng {
     state: u64,
     inc: u64,

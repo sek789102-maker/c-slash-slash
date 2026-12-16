@@ -1,0 +1,21 @@
+{
+  "scopeName": "markdown.c2.codeblock",
+  "injectionSelector": "L:text.html.markdown",
+  "patterns": [
+    {
+      "include": "#c2-block"
+    }
+  ],
+  "repository": {
+    "c2-block": {
+      "begin": "(^|\\G)(\\s*)(`{3,})\\s*(c2|c//)\\s*$",
+      "end": "(^|\\G)(\\2)(\\3)\\s*$",
+      "contentName": "meta.embedded.block.c2",
+      "patterns": [
+        {
+          "include": "source.c2"
+        }
+      ]
+    }
+  }
+}

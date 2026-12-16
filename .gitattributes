@@ -1,0 +1,3 @@
+# Highlight C// sources on GitHub with the closest built-in grammar.
+*.c2 linguist-language=Rust
+*.sh text eol=lf

@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 /// `c2c fmt [--check] paths...`: formats files in place; directories are walked for `.c2`.
 pub fn cmd_fmt(args: &[String]) -> i32 {
     let check = args.iter().any(|a| a == "--check");
+    if args.iter().any(|a| a == "-") {
+        return fmt_stdin();
+    }
     let mut files = Vec::new();
     for a in args.iter().filter(|a| *a != "--check") {
         if a.starts_with('-') {
@@ -118,4 +121,41 @@ pub fn project_input(command: &str, output: &mut Option<PathBuf>, opts: &mut Bui
         *output = Some(dir.join(format!("{}{}", m.name, std::env::consts::EXE_SUFFIX)));
     }
     Ok(m.entry)
+}
+
+/// `c2c fmt -`: formats standard input to standard output (for editors).
+fn fmt_stdin() -> i32 {
+    use std::io::{Read, Write};
+    let mut src = String::new();
+    if let Err(e) = std::io::stdin().read_to_string(&mut src) {
+        return report(&format!("error: cannot read standard input: {e}"));
+    }
+    match c2c::fmt::format_source(&src) {
+        Ok(out) => {
+            let _ = std::io::stdout().write_all(out.as_bytes());
+            0
+        }
+        Err(e) => {
+            let mut sources = c2c::source::SourceMap::default();
+            sources.add("<stdin>".into(), src);
+            report(&e.render(&sources))
+        }
+    }
+}
+
+/// `c2c check <file.c2>`: parse and type-check (with imports) without generating or
+/// compiling C++ — fast feedback for editors and CI.
+pub fn cmd_check(args: &[String]) -> i32 {
+    let file = match args.iter().find(|a| !a.starts_with('-')) {
+        Some(f) => PathBuf::from(f),
+        None => match current_root().and_then(|r| Manifest::load(&r)) {
+            Ok(m) => m.entry,
+            Err(e) => return report(&format!("error: usage: c2c check <file.c2> ({})", e.trim_start_matches("error: "))),
+        },
+    };
+    let checked = c2c::driver::load(&file).and_then(|(mut program, sources)| c2c::sema::check_program(&mut program).map_err(|e| e.render(&sources)));
+    match checked {
+        Ok(()) => 0,
+        Err(e) => report(&e),
+    }
 }

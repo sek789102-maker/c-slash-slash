@@ -1,0 +1,13 @@
+# C// documentation
+
+| Document | For |
+|---|---|
+| [guide.md](guide.md) | Learning C//: a tour from `hello` to tensors, parallel loops, GPU kernels and hardware registers |
+| [reference.md](reference.md) | The language: types, operators, statements, ownership, builtins |
+| [stdlib.md](stdlib.md) | The standard library (`std/math`, `std/random`, `std/stats`, `std/bits`, `std/time`) |
+| [cli.md](cli.md) | Every `c2c` command and flag |
+| [packages.md](packages.md) | `c2.toml`, dependencies, `c2.lock`, imports |
+| [editors.md](editors.md) | Syntax highlighting and editor setup (VS Code, Vim/Neovim, others) |
+| [testing.md](testing.md) | The test suites (unit, integration, regression, fuzz, cross-platform) and benchmarks |
+
+Architecture and design decisions for contributors: [`CLAUDE.md`](../CLAUDE.md).

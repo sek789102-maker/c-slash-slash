@@ -1,25 +1,31 @@
 // std/time.c2 — wall-clock timing for benchmarks (built on the `now()` builtin, seconds).
 
+/// A started stopwatch (see `timer_start`).
 struct Timer {
     start: f64,
 }
 
+/// Starts a timer now.
 fn timer_start() -> Timer {
     return Timer { start: now() };
 }
 
+/// Seconds since the timer started.
 fn elapsed_s(t: &Timer) -> f64 {
     return now() - t.start;
 }
 
+/// Milliseconds since the timer started.
 fn elapsed_ms(t: &Timer) -> f64 {
     return (now() - t.start) * 1000.0;
 }
 
+/// Microseconds since the timer started.
 fn elapsed_us(t: &Timer) -> f64 {
     return (now() - t.start) * 1000000.0;
 }
 
+/// Restarts the timer.
 fn timer_reset(t: &mut Timer) {
     t.start = now();
 }

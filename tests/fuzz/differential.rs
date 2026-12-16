@@ -92,8 +92,8 @@ fn eval_u(e: &E, vars: &[u64]) -> u64 {
     }
 }
 
-/// i64 semantics; `None` if any intermediate would overflow (the case is skipped, as
-/// signed overflow is an error in C//).
+/// i64 semantics; `None` if any intermediate would overflow (the case is skipped:
+/// signed overflow is undefined behaviour in C//, as in C++).
 fn eval_i(e: &E, vars: &[i64]) -> Option<i64> {
     Some(match e {
         E::Var(i) => vars[*i],

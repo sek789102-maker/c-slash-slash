@@ -1,0 +1,193 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "C//",
+  "scopeName": "source.c2",
+  "fileTypes": [
+    "c2"
+  ],
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#attributes"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#calls"
+    },
+    {
+      "include": "#operators"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.documentation.c2",
+          "match": "///.*$"
+        },
+        {
+          "name": "comment.line.double-slash.c2",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.c2",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.c2",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.c2",
+          "match": "\\\\[ntr0\"\\\\]"
+        }
+      ]
+    },
+    "attributes": {
+      "name": "entity.name.decorator.c2",
+      "match": "(?<![\\w)\\]])@\\s*(kernel)\\b",
+      "captures": {
+        "1": {
+          "name": "storage.modifier.kernel.c2"
+        }
+      }
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.function.c2"
+            },
+            "2": {
+              "name": "entity.name.function.c2"
+            }
+          }
+        },
+        {
+          "match": "\\b(struct)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.struct.c2"
+            },
+            "2": {
+              "name": "entity.name.type.struct.c2"
+            }
+          }
+        },
+        {
+          "match": "\\b(const)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.c2"
+            },
+            "2": {
+              "name": "variable.other.constant.c2"
+            }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.c2",
+          "match": "\\b(if|else|while|for|in|break|continue|return|parallel|simd|reduce|launch)\\b"
+        },
+        {
+          "name": "storage.modifier.c2",
+          "match": "\\b(let|var|fn|struct|const|import|extern|inline|as|mut|volatile)\\b"
+        },
+        {
+          "name": "constant.language.boolean.c2",
+          "match": "\\b(true|false)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.c2",
+          "match": "\\b(i8|i16|i32|i64|u8|u16|u32|u64|f16|bf16|f32|f64|bool|str|int8|tensor|vec|atomic|device)\\b"
+        },
+        {
+          "name": "entity.name.type.c2",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.c2",
+          "match": "\\b0[xX][0-9a-fA-F_]+\\b"
+        },
+        {
+          "name": "constant.numeric.binary.c2",
+          "match": "\\b0[bB][01_]+\\b"
+        },
+        {
+          "name": "constant.numeric.float.c2",
+          "match": "\\b[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9]+)\\b|\\b[0-9][0-9_]*\\.[0-9][0-9_]*\\b"
+        },
+        {
+          "name": "constant.numeric.integer.c2",
+          "match": "\\b[0-9][0-9_]*\\b"
+        }
+      ]
+    },
+    "calls": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.c2",
+          "match": "\\b(print|sqrt|exp|log|tanh|sin|cos|round|floor|ceil|sigmoid|relu|gelu|now|threads|abs|min|max|fma|exit|cstr|mmio_sim|atomic_load|atomic_store|atomic_add|atomic_sub|atomic_cas|device_alloc|to_device|to_host|global_id|thread_id|block_id|block_dim|grid_dim|zeros|full|shape|transpose|softmax|layernorm|sum|save|load|vload|vstore|splat|hsum)(?=\\s*\\()"
+        },
+        {
+          "name": "entity.name.function.call.c2",
+          "match": "\\b[a-z_]\\w*(?=\\s*\\()"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.arrow.c2",
+          "match": "->"
+        },
+        {
+          "name": "keyword.operator.range.c2",
+          "match": "\\.\\."
+        },
+        {
+          "name": "keyword.operator.matmul.c2",
+          "match": "@"
+        },
+        {
+          "name": "keyword.operator.c2",
+          "match": "<<=|>>=|[-+*/%&|^]=|==|!=|<=|>=|&&|\\|\\||<<|>>|[-+*/%&|^~!<>=?]"
+        }
+      ]
+    }
+  }
+}
