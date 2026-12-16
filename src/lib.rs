@@ -13,9 +13,11 @@ pub mod fmt;
 pub mod ir;
 pub mod lexer;
 pub mod parser;
+pub mod pkg;
 pub mod runtime;
 pub mod sema;
 pub mod source;
+pub mod stdlib;
 pub mod token;
 pub mod types;
 

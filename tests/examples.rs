@@ -36,6 +36,13 @@ fn tensor_ops_engine() {
 }
 
 #[test]
+fn stdlib_tour() {
+    check("stdlib_tour", &[]);
+    check("stdlib_tour", &["--cxx", "g++"]);
+    check("stdlib_tour", &["--debug"]);
+}
+
+#[test]
 fn gpu_saxpy_emulated() {
     check("gpu_saxpy", &[]);
     check("gpu_saxpy", &["--debug"]);

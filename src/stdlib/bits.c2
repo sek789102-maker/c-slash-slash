@@ -1,0 +1,76 @@
+// std/bits.c2 — bit manipulation and memory-mapped register helpers for hardware
+// control. Register helpers take a `*volatile u32` register base.
+
+fn bit(n: u32) -> u32 {
+    return (1 as u32) << n;
+}
+
+fn bit_test(value: u32, n: u32) -> bool {
+    return (value >> n) & 1 == 1;
+}
+
+fn bit_set(value: u32, n: u32) -> u32 {
+    return value | bit(n);
+}
+
+fn bit_clear(value: u32, n: u32) -> u32 {
+    return value & ~bit(n);
+}
+
+fn bit_toggle(value: u32, n: u32) -> u32 {
+    return value ^ bit(n);
+}
+
+/// Mask of `width` ones starting at bit `lo`.
+fn field_mask(lo: u32, width: u32) -> u32 {
+    if width >= 32 { return 0xFFFFFFFF; }
+    return (((1 as u32) << width) - 1) << lo;
+}
+
+/// Reads bits lo..lo+width of `value`.
+fn field_get(value: u32, lo: u32, width: u32) -> u32 {
+    return (value & field_mask(lo, width)) >> lo;
+}
+
+/// Replaces bits lo..lo+width of `value` with `field`.
+fn field_set(value: u32, lo: u32, width: u32, field: u32) -> u32 {
+    let m = field_mask(lo, width);
+    return (value & ~m) | ((field << lo) & m);
+}
+
+fn popcount(value: u32) -> u32 {
+    var v = value;
+    var n: u32 = 0;
+    while v != 0 {
+        v = v & (v - 1);
+        n += 1;
+    }
+    return n;
+}
+
+fn rotl(value: u32, n: u32) -> u32 {
+    let s = n & 31;
+    if s == 0 { return value; }
+    return (value << s) | (value >> (32 - s));
+}
+
+fn rotr(value: u32, n: u32) -> u32 {
+    return rotl(value, 32 - (n & 31));
+}
+
+/// Read-modify-write of one field of register `index`.
+fn reg_write_field(regs: *volatile u32, index: i64, lo: u32, width: u32, field: u32) {
+    regs[index] = field_set(regs[index], lo, width, field);
+}
+
+fn reg_read_field(regs: *volatile u32, index: i64, lo: u32, width: u32) -> u32 {
+    return field_get(regs[index], lo, width);
+}
+
+/// Spins until `bit n` of register `index` is set; false after `max_polls` reads.
+fn reg_wait_bit(regs: *volatile u32, index: i64, n: u32, max_polls: i64) -> bool {
+    for i in 0..max_polls {
+        if bit_test(regs[index], n) { return true; }
+    }
+    return false;
+}

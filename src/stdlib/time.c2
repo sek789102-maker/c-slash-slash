@@ -1,0 +1,30 @@
+// std/time.c2 — wall-clock timing for benchmarks (built on the `now()` builtin, seconds).
+
+struct Timer {
+    start: f64,
+}
+
+fn timer_start() -> Timer {
+    return Timer { start: now() };
+}
+
+fn elapsed_s(t: &Timer) -> f64 {
+    return now() - t.start;
+}
+
+fn elapsed_ms(t: &Timer) -> f64 {
+    return (now() - t.start) * 1000.0;
+}
+
+fn elapsed_us(t: &Timer) -> f64 {
+    return (now() - t.start) * 1000000.0;
+}
+
+fn timer_reset(t: &mut Timer) {
+    t.start = now();
+}
+
+/// Throughput in GFLOP/s of `flops` operations done in `seconds`.
+fn gflops(flops: f64, seconds: f64) -> f64 {
+    return flops / max(seconds, 1e-12) / 1e9;
+}

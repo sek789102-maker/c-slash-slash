@@ -1,5 +1,7 @@
 //! `c2c` — the C// (C-Slash-Slash) compiler command-line interface.
 
+mod tools;
+
 use c2c::driver::{self, BuildOptions};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -13,6 +15,12 @@ USAGE:
     c2c run   <file.c2> [options]                 Compile and run immediately
     c2c emit  <file.c2> [options]                 Print the generated C++20 (or CUDA) code
     c2c fmt   [--check] <files or dirs...>        Format .c2 files in place (--check: only report)
+
+PACKAGES (see docs/packages.md):
+    c2c new <dir> [--lib]     Create a package (c2.toml, src/main.c2)
+    c2c build | run           Without a file: build/run the package's entry (fetches deps)
+    c2c fetch                 Download git dependencies, pinned in c2.lock
+    c2c update                Move git dependencies to their latest requested revision
 
 OPTIONS:
     -o <path>          Output executable (default: input name without extension)
@@ -66,7 +74,10 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             extra => return Err(format!("unexpected argument `{extra}`")),
         }
     }
-    let input = input.ok_or("missing input file")?;
+    let input = match input {
+        Some(i) => i,
+        None => tools::project_input(&command, &mut output, &mut opts)?,
+    };
     if input.extension().and_then(|e| e.to_str()) != Some("c2") {
         return Err(format!("`{}` is not a .c2 file", input.display()));
     }
@@ -86,7 +97,10 @@ fn main() {
             println!("c2c {}", env!("CARGO_PKG_VERSION"));
             return;
         }
-        Some("fmt") => exit(cmd_fmt(&args[1..])),
+        Some("fmt") => exit(tools::cmd_fmt(&args[1..])),
+        Some("new") => exit(tools::cmd_new(&args[1..])),
+        Some("fetch") => exit(tools::cmd_fetch(false)),
+        Some("update") => exit(tools::cmd_fetch(true)),
         _ => {}
     }
     let cli = parse_args(&args).unwrap_or_else(|e| {
@@ -105,7 +119,7 @@ fn main() {
     exit(code);
 }
 
-fn report(msg: &str) -> i32 {
+pub(crate) fn report(msg: &str) -> i32 {
     eprint!("{msg}");
     if !msg.ends_with('\n') {
         eprintln!();
@@ -162,59 +176,3 @@ fn absolute(p: &Path) -> PathBuf {
     }
 }
 
-/// `c2c fmt [--check] paths...`: formats files in place; directories are walked for `.c2`.
-fn cmd_fmt(args: &[String]) -> i32 {
-    let check = args.iter().any(|a| a == "--check");
-    let mut files = Vec::new();
-    for a in args.iter().filter(|a| *a != "--check") {
-        if a.starts_with('-') {
-            return report(&format!("error: unknown fmt option `{a}`"));
-        }
-        collect_c2(Path::new(a), &mut files);
-    }
-    if files.is_empty() {
-        return report("error: `c2c fmt` needs .c2 files or directories");
-    }
-    let mut unformatted = 0;
-    for file in &files {
-        let src = match std::fs::read_to_string(file) {
-            Ok(s) => s,
-            Err(e) => return report(&format!("error: cannot read `{}`: {e}", file.display())),
-        };
-        let out = match c2c::fmt::format_source(&src) {
-            Ok(o) => o,
-            Err(e) => {
-                let mut sources = c2c::source::SourceMap::default();
-                sources.add(file.display().to_string(), src);
-                return report(&e.render(&sources));
-            }
-        };
-        if out == src {
-            continue;
-        }
-        unformatted += 1;
-        if check {
-            println!("would reformat {}", file.display());
-        } else if let Err(e) = std::fs::write(file, out) {
-            return report(&format!("error: cannot write `{}`: {e}", file.display()));
-        } else {
-            println!("formatted {}", file.display());
-        }
-    }
-    i32::from(check && unformatted > 0)
-}
-
-fn collect_c2(path: &Path, out: &mut Vec<PathBuf>) {
-    if path.is_dir() {
-        let mut entries: Vec<_> = std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| e.path()).collect();
-        entries.sort();
-        for e in entries {
-            let hidden = e.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.') || n == "target");
-            if !hidden {
-                collect_c2(&e, out);
-            }
-        }
-    } else if path.extension().is_some_and(|e| e == "c2") || !path.exists() {
-        out.push(path.to_path_buf());
-    }
-}

@@ -21,6 +21,78 @@ fn fmt_check_reports_then_fixes_in_place() {
 #[test]
 fn repository_examples_are_formatted() {
     let root = env!("CARGO_MANIFEST_DIR");
-    let out = c2c(&["fmt", "--check", &format!("{root}/examples")]);
+    let out = c2c(&["fmt", "--check", &format!("{root}/examples"), &format!("{root}/src/stdlib")]);
     assert!(out.status.success(), "run `c2c fmt examples`:\n{}", stdout(&out));
+}
+
+fn c2c_in(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_c2c")).args(args).current_dir(dir).output().unwrap()
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
+}
+
+#[test]
+fn packages_with_path_and_git_dependencies() {
+    let base = scratch("pkg/.keep", "").parent().unwrap().to_path_buf();
+    // A library package published as a local git repository, with a v1 tag.
+    let nn = base.join("nn-src");
+    assert!(c2c_in(&base, &["new", "nn-src", "--lib"]).status.success());
+    std::fs::write(nn.join("src/lib.c2"), "fn nn_version() -> i64 { return 1; }\n").unwrap();
+    std::fs::write(nn.join("src/act.c2"), "fn leaky(x: f64) -> f64 { if x > 0.0 { return x; } return 0.1 * x; }\n").unwrap();
+    git(&nn, &["init", "-q"]);
+    git(&nn, &["add", "-A"]);
+    git(&nn, &["commit", "-qm", "v1"]);
+    git(&nn, &["tag", "v1"]);
+    std::fs::write(nn.join("src/lib.c2"), "fn nn_version() -> i64 { return 2; }\n").unwrap();
+    git(&nn, &["commit", "-qam", "v2"]);
+    // A path dependency.
+    assert!(c2c_in(&base, &["new", "geom", "--lib"]).status.success());
+    // The application.
+    let app = base.join("app");
+    assert!(c2c_in(&base, &["new", "app"]).status.success());
+    let url = nn.display().to_string();
+    std::fs::write(
+        app.join("c2.toml"),
+        format!("[package]\nname = \"app\"\n[dependencies]\ngeom = {{ path = \"../geom\" }}\nnn = {{ git = \"{url}\", rev = \"v1\" }}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("src/main.c2"),
+        "import \"geom\";\nimport \"nn\";\nimport \"nn/act.c2\";\nimport \"std/math.c2\";\nprint(add(2, 3), nn_version(), leaky(-2.0), gcd(12, 18));\n",
+    )
+    .unwrap();
+    let run = c2c_in(&app, &["run"]);
+    assert_eq!(stdout(&run), "5 1 -0.2 6\n", "{}", stderr(&run));
+    let lock = std::fs::read_to_string(app.join("c2.lock")).unwrap();
+    assert!(lock.contains("[git.nn]") && lock.contains("commit = \""), "{lock}");
+    // `update` without a rev pin follows the default branch: version 2.
+    let toml = std::fs::read_to_string(app.join("c2.toml")).unwrap().replace(", rev = \"v1\"", "");
+    std::fs::write(app.join("c2.toml"), toml).unwrap();
+    assert!(c2c_in(&app, &["update"]).status.success());
+    let build = c2c_in(&app, &["build"]);
+    assert!(build.status.success(), "{}", stderr(&build));
+    let exe = app.join("target").join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let out = std::process::Command::new(exe).output().unwrap();
+    assert_eq!(stdout(&out), "5 2 -0.2 6\n");
+}
+
+#[test]
+fn new_project_runs_and_missing_deps_are_explained() {
+    let base = scratch("pkg2/.keep", "").parent().unwrap().to_path_buf();
+    assert!(c2c_in(&base, &["new", "hello"]).status.success());
+    let hello = base.join("hello");
+    assert_eq!(stdout(&c2c_in(&hello, &["run"])), "Hello from C//! | gcd(84, 36) = 12\n");
+    assert!(!c2c_in(&base, &["new", "hello"]).status.success());
+    std::fs::write(hello.join("c2.toml"), "[package]\nname = \"hello\"\n[dependencies]\nfoo = { path = \"../missing\" }\n").unwrap();
+    std::fs::write(hello.join("src/main.c2"), "import \"foo\";\n").unwrap();
+    let out = c2c_in(&hello, &["run"]);
+    assert!(stderr(&out).contains("dependency `foo`: no c2.toml"), "{}", stderr(&out));
 }

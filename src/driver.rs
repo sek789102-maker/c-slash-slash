@@ -4,6 +4,7 @@
 use crate::ast::{Module, Program};
 use crate::codegen::{self, Options};
 use crate::diagnostics::CompileError;
+use crate::pkg::{resolve_import, Unit};
 use crate::source::SourceMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,24 +25,25 @@ pub struct BuildOptions {
     pub codegen: Options,
 }
 
-/// Loads `main` and everything it imports (transitively, each file once). Import paths
-/// are relative to the importing file. Only the main file may contain statements.
+/// Loads `main` and everything it imports (transitively, each file once). Imports are
+/// resolved by [`crate::pkg::resolve_import`]: `std/...`, package dependencies, or paths
+/// relative to the importing file. Only the main file may contain statements.
 pub fn load(main: &Path) -> Result<(Program, SourceMap), String> {
     let mut sources = SourceMap::default();
     let mut modules = Vec::new();
-    let mut seen: Vec<PathBuf> = Vec::new();
-    let mut queue = vec![(main.to_path_buf(), None)];
-    while let Some((path, from)) = queue.pop() {
-        let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    let mut seen: Vec<String> = Vec::new();
+    let mut queue = vec![(Unit::File(main.to_path_buf()), None)];
+    while let Some((unit, from)) = queue.pop() {
+        let key = unit.key();
         if seen.contains(&key) {
             continue;
         }
         seen.push(key);
-        let text = std::fs::read_to_string(&path).map_err(|e| match from {
-            Some(err) => render_with(err, &sources, &format!("cannot read `{}`: {e}", path.display())),
-            None => format!("error: cannot read `{}`: {e}", path.display()),
+        let text = unit.read().map_err(|e| match from {
+            Some(err) => render_with(err, &sources, &format!("cannot read `{}`: {e}", unit.display())),
+            None => format!("error: cannot read `{}`: {e}", unit.display()),
         })?;
-        let id = sources.add(path.display().to_string(), text);
+        let id = sources.add(unit.display(), text);
         let module = parse(sources.text(id), id).map_err(|e| e.render(&sources))?;
         if !modules.is_empty() {
             if let Some(s) = module.stmts.first() {
@@ -49,9 +51,9 @@ pub fn load(main: &Path) -> Result<(Program, SourceMap), String> {
                 return Err(e.render(&sources));
             }
         }
-        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         for (import, span) in module.imports.iter().rev() {
-            queue.push((dir.join(import), Some(CompileError::new("", *span))));
+            let next = resolve_import(&unit, import).map_err(|m| CompileError::new(m, *span).render(&sources))?;
+            queue.push((next, Some(CompileError::new("", *span))));
         }
         modules.push(module);
     }

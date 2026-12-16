@@ -1,0 +1,74 @@
+// std/random.c2 — fast, reproducible pseudo-random numbers (PCG32, O'Neill 2014).
+// Not for cryptography.
+
+struct Rng {
+    state: u64,
+    inc: u64,
+}
+
+/// A generator seeded with `seed`; equal seeds give equal sequences on every platform.
+fn rng_new(seed: u64) -> Rng {
+    return rng_seeded(seed ^ 0x853c49e6748fea9b, seed);
+}
+
+/// The reference `pcg32_srandom(initstate, initseq)`: `stream` selects one of 2^63
+/// independent sequences (e.g. one per thread).
+fn rng_seeded(initstate: u64, stream: u64) -> Rng {
+    var r = Rng { state: 0, inc: (stream << 1) | 1 };
+    rng_u32(r);
+    r.state += initstate;
+    rng_u32(r);
+    return r;
+}
+
+/// Next uniformly distributed u32.
+fn rng_u32(r: &mut Rng) -> u32 {
+    let old = r.state;
+    r.state = old * 6364136223846793005 + r.inc;
+    let xorshifted = (((old >> 18) ^ old) >> 27) & 0xFFFFFFFF;
+    let rot = old >> 59;
+    return ((xorshifted >> rot) | (xorshifted << ((64 - rot) & 31))) as u32;
+}
+
+/// Uniform f64 in [0, 1) with 53 random bits.
+fn rng_f64(r: &mut Rng) -> f64 {
+    let hi = (rng_u32(r) >> 5) as f64;
+    let lo = (rng_u32(r) >> 6) as f64;
+    return (hi * 67108864.0 + lo) / 9007199254740992.0;
+}
+
+/// Uniform integer in [lo, hi) (unbiased, rejection sampling).
+fn rng_range(r: &mut Rng, lo: i64, hi: i64) -> i64 {
+    let span = (hi - lo) as u64;
+    if span == 0 { return lo; }
+    let limit = 18446744073709551615 - 18446744073709551615 % span;
+    var x = ((rng_u32(r) as u64) << 32) | (rng_u32(r) as u64);
+    while x >= limit {
+        x = ((rng_u32(r) as u64) << 32) | (rng_u32(r) as u64);
+    }
+    return lo + (x % span) as i64;
+}
+
+/// Standard normal sample (Box–Muller).
+fn rng_normal(r: &mut Rng) -> f64 {
+    var u = rng_f64(r);
+    while u <= 0.0 { u = rng_f64(r); }
+    let v = rng_f64(r);
+    return sqrt(-2.0 * log(u)) * cos(6.283185307179586 * v);
+}
+
+/// A rows x cols tensor of N(0, std^2) samples (e.g. weight initialization).
+fn randn(r: &mut Rng, rows: i64, cols: i64, std: f32) -> tensor<f32, [?, ?]> {
+    var t: tensor<f32, [?, ?]> = zeros(rows, cols);
+    for i in 0..rows {
+        for j in 0..cols { t[i, j] = rng_normal(r) as f32 * std; }
+    }
+    return t;
+}
+
+/// A length-n tensor of uniform samples in [lo, hi).
+fn rand_uniform(r: &mut Rng, n: i64, lo: f32, hi: f32) -> tensor<f32, [?]> {
+    var t: tensor<f32, [?]> = zeros(n);
+    for i in 0..n { t[i] = lo + (hi - lo) * rng_f64(r) as f32; }
+    return t;
+}

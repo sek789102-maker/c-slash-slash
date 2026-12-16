@@ -1,0 +1,73 @@
+// std/stats.c2 — statistics and losses over f32 vectors (`tensor<f32, [?]>`).
+// Accumulation is in f64 so long vectors stay accurate.
+
+fn mean(x: &tensor<f32, [?]>) -> f64 {
+    let n = shape(x, 0);
+    if n == 0 { return 0.0; }
+    var s: f64 = 0.0;
+    for i in 0..n { s += x[i] as f64; }
+    return s / n as f64;
+}
+
+/// Population variance.
+fn variance(x: &tensor<f32, [?]>) -> f64 {
+    let n = shape(x, 0);
+    if n == 0 { return 0.0; }
+    let m = mean(x);
+    var s: f64 = 0.0;
+    for i in 0..n {
+        let d = x[i] as f64 - m;
+        s += d * d;
+    }
+    return s / n as f64;
+}
+
+fn stddev(x: &tensor<f32, [?]>) -> f64 {
+    return sqrt(variance(x));
+}
+
+/// Index of the largest element (first one on ties; -1 if empty).
+fn argmax(x: &tensor<f32, [?]>) -> i64 {
+    var best: i64 = -1;
+    for i in 0..shape(x, 0) {
+        if best < 0 || x[i] > x[best] { best = i; }
+    }
+    return best;
+}
+
+/// Index of the smallest element (first one on ties; -1 if empty).
+fn argmin(x: &tensor<f32, [?]>) -> i64 {
+    var best: i64 = -1;
+    for i in 0..shape(x, 0) {
+        if best < 0 || x[i] < x[best] { best = i; }
+    }
+    return best;
+}
+
+/// Mean squared error.
+fn mse(pred: &tensor<f32, [?]>, target: &tensor<f32, [?]>) -> f64 {
+    let n = shape(pred, 0);
+    var s: f64 = 0.0;
+    for i in 0..n {
+        let d = (pred[i] - target[i]) as f64;
+        s += d * d;
+    }
+    return s / max(n, 1) as f64;
+}
+
+/// Cross-entropy of probabilities `probs` against the class `label`.
+fn cross_entropy(probs: &tensor<f32, [?]>, label: i64) -> f64 {
+    return -log(max(probs[label] as f64, 1e-12));
+}
+
+/// Dot product with f64 accumulation.
+fn dot(a: &tensor<f32, [?]>, b: &tensor<f32, [?]>) -> f64 {
+    var s: f64 = 0.0;
+    for i in 0..shape(a, 0) { s += a[i] as f64 * b[i] as f64; }
+    return s;
+}
+
+/// Euclidean norm.
+fn norm(x: &tensor<f32, [?]>) -> f64 {
+    return sqrt(dot(x, x));
+}
