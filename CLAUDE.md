@@ -28,7 +28,7 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
    (atomics are exempt). All parallel backends must give identical results.
 9. `cargo test` and `cargo clippy --all-targets` must be clean before every commit.
 
-## Architecture (v0.4)
+## Architecture (v0.5)
 
 ```
  main.c2 + imports ─► Lexer ─► Parser ─► AST ─► Sema ─► typed AST
@@ -48,7 +48,9 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
 |--------------------|-----------------------------------------------------------------------|
 | `src/lib.rs`       | The compiler as a library (used by the CLI, tests and fuzzers); `check_source` |
 | `src/main.rs`      | CLI (`build / run / emit`, flags; dispatches tool commands)           |
-| `src/tools.rs`     | CLI developer tools: `fmt`, `check`, `new`, `fetch`, `update`, package builds |
+| `src/tools.rs`     | CLI developer tools: `fmt`, `check`, `interp`, `new`, `fetch`, `update`, package builds |
+| `src/interp/`      | Tree-walking interpreter over the typed AST (same output as compiled code); `c2c interp`, Android app |
+| `src/jni.rs`       | JNI entry points of the Android app (raw JNI table, no crates); bundled examples |
 | `src/driver.rs`    | Module loading (`import`), pipeline, host compiler & backend choice, `-march/-mcpu=native` probe |
 | `src/pkg/`         | Package manager: `c2.toml` (TOML subset parser), dependencies, git fetch, `c2.lock`, import resolution |
 | `src/stdlib/`      | Standard library modules (`*.c2`, embedded with `include_str!`)        |
@@ -148,9 +150,11 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
 - v0.3: full core language, pointers/volatile/atomics/FFI/IO, f16/bf16, dynamic
   tensors & views, tensor IR with fusion, GEMM micro-kernel, thread pool, GPU kernel
   syntax (CPU emulation + CUDA emission), transformer example.
-- **v0.4 (current, done):** readable diagnostics, formatter, `check`, package manager,
+- v0.4: readable diagnostics, formatter, `check`, package manager,
   standard library, docs, VS Code / Vim support; regression, fuzz (incl. differential),
   cross-platform (AArch64/QEMU, Windows/MinGW) tests; cross-language benchmark.
+- **v0.5 (current, done):** built-in interpreter (`c2c interp`), Android app
+  (`android/`, APK built by `.github/workflows/android.yml`, emulator smoke test).
 - Next: language server, lifetime checking for views, generics, autodiff, LLVM/MLIR
   native backend, real-GPU CI, tensor-core / AMX kernels, faster GEMM at small sizes.
 
@@ -166,4 +170,7 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
   benchmark: `python3 bench/run.py`. Details: `docs/testing.md`.
 - Every fixed bug gets a `tests/regression/*.c2`; stdlib changes need `///` docs and
   `python3 scripts/gen_stdlib_docs.py`; new keywords/builtins go into `editors/` grammars.
+- Interpreter changes: output must stay identical to compiled programs (`tests/interp.rs`
+  runs examples + regression corpus; the differential fuzzer checks it too).
+- Android: `scripts/build_android.sh` (NDK + gradle), `scripts/android_smoke_test.sh`; docs in `docs/android.md`.
 - Inspect output: `c2c emit file.c2` (C++), `c2c emit --target cuda`, `c2c emit --ir` (fusion plan)

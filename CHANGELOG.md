@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.5.0 — Interpreter & Android app
+
+- `c2c interp file.c2`: a built-in interpreter that runs C// without a C++ compiler. Output
+  is identical to compiled programs (integer wrapping, f32/f16/bf16 rounding, number
+  formatting, tensor operators); checked on every example, the regression corpus and by
+  the differential fuzzer. Runtime errors (division by zero, out-of-bounds index, stack
+  overflow) are reported with the `.c2` location.
+- C// Playground for Android: editor with syntax colors and symbol keys, Run / Stop,
+  Format, bundled examples, errors with source snippets. The APK is built by GitHub
+  Actions (`Android APK` workflow), tested on an emulator, and attached to releases.
+  See `docs/android.md`.
+
 ## v0.4.0 — Developer Experience & Testing
 
 ### Developer experience

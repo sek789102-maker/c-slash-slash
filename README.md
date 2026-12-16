@@ -24,7 +24,7 @@ regs[0] = atomic_load(hits) as u32;
 print("multiples of 7:", regs[0]);
 ```
 
-## Features (v0.4)
+## Features (v0.5)
 
 - **Core language:** `fn` / `inline fn`, `struct`, `&T` / `&mut T`, `if/while/for`,
   `break/continue/return`, `import "file.c2";`, ownership with compile-time
@@ -65,9 +65,13 @@ c2c emit --target cuda examples/gpu_saxpy.c2    # CUDA C++
 c2c fmt --check examples                        # formatter
 ```
 
+**Android:** the C// Playground app runs C// on your phone (editor, examples, the
+built-in interpreter). Download the APK from the **Actions** tab (workflow *Android APK*,
+artifact `c2-playground-apk`) or from a release; see [docs/android.md](docs/android.md).
+
 Documentation: [guide](docs/guide.md) · [language reference](docs/reference.md) ·
 [standard library](docs/stdlib.md) · [CLI](docs/cli.md) · [packages](docs/packages.md) ·
-[editors](docs/editors.md) · [testing](docs/testing.md).
+[editors](docs/editors.md) · [testing](docs/testing.md) · [Android app](docs/android.md).
 
 ## Benchmark (same algorithms, same conditions)
 

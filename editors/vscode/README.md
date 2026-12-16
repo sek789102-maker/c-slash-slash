@@ -9,8 +9,8 @@
 
 ```sh
 cd editors/vscode
-npx @vscode/vsce package          # creates c-slash-slash-0.4.0.vsix
-code --install-extension c-slash-slash-0.4.0.vsix
+npx @vscode/vsce package          # creates c-slash-slash-0.5.0.vsix
+code --install-extension c-slash-slash-0.5.0.vsix
 ```
 
 Or copy (or symlink) this folder to `~/.vscode/extensions/c-slash-slash`. The extension

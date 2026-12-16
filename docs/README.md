@@ -8,6 +8,7 @@
 | [cli.md](cli.md) | Every `c2c` command and flag |
 | [packages.md](packages.md) | `c2.toml`, dependencies, `c2.lock`, imports |
 | [editors.md](editors.md) | Syntax highlighting and editor setup (VS Code, Vim/Neovim, others) |
+| [android.md](android.md) | The C// Playground Android app: install, limits, building the APK |
 | [testing.md](testing.md) | The test suites (unit, integration, regression, fuzz, cross-platform) and benchmarks |
 
 Architecture and design decisions for contributors: [`CLAUDE.md`](../CLAUDE.md).

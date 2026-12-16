@@ -12,6 +12,7 @@ pub mod driver;
 pub mod fmt;
 pub mod interp;
 pub mod ir;
+pub mod jni;
 pub mod lexer;
 pub mod parser;
 pub mod pkg;
