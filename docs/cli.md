@@ -54,3 +54,8 @@ Linux x86-64 is fully tested (clang++ and g++). AArch64 Linux and Windows x64 (M
 `g++`) are checked by cross-compiling in CI (`scripts/cross_check.sh`; AArch64 binaries
 run under QEMU). macOS and native Windows run in CI as non-blocking jobs. MSVC is not
 supported (use MinGW-w64 or clang).
+
+**Known issue (Windows):** `examples/tensor_ops.c2` sometimes crashes with an access
+violation on the native Windows CI runner. The other examples and suites pass there. It
+is not reproduced on Linux under ASan, UBSan or TSan, nor in MinGW cross-builds;
+help with a stack trace is welcome.
