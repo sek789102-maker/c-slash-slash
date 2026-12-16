@@ -125,3 +125,11 @@ fn check_type_checks_without_building_and_fmt_reads_stdin() {
     let out = child.wait_with_output().unwrap();
     assert_eq!(stdout(&out), "let x = 1 + 2;\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn run_reports_crashes_instead_of_failing_silently() {
+    let out = run_source("crash/abort.c2", "extern \"C\" fn abort();\nabort();\n");
+    assert_eq!(out.status.code(), Some(134));
+    assert!(stderr(&out).contains("crashed with signal 6: SIGABRT"), "{}", stderr(&out));
+}

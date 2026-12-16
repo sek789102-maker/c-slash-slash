@@ -120,7 +120,10 @@ pub fn find_cxx(explicit: Option<&str>) -> Result<String, String> {
             return Ok(cxx);
         }
     }
-    ["clang++", "g++"]
+    // On Windows, clang++ usually targets the MSVC STL (often version-locked); MinGW g++
+    // is the supported toolchain there.
+    let order = if cfg!(windows) { ["g++", "clang++"] } else { ["clang++", "g++"] };
+    order
         .into_iter()
         .find(|c| Command::new(c).arg("--version").output().map(|o| o.status.success()).unwrap_or(false))
         .map(str::to_string)
@@ -201,6 +204,7 @@ pub fn build_file(input: &Path, output: &Path, opts: &BuildOptions) -> Result<&'
     } else if opts.openmp {
         let candidates = match &explicit {
             Some(c) => vec![c.clone()],
+            None if cfg!(windows) => vec!["g++".to_string(), "clang++".to_string()],
             None => vec!["clang++".to_string(), "g++".to_string()],
         };
         match candidates.into_iter().find(|c| supports_openmp(c)) {

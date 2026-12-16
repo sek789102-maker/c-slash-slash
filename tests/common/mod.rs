@@ -42,7 +42,7 @@ pub fn stderr(o: &Output) -> String {
 
 /// Asserts success and returns stdout.
 pub fn ok(o: &Output) -> String {
-    assert!(o.status.success(), "c2c failed:\n{}", stderr(o));
+    assert!(o.status.success(), "c2c failed ({}):\nstderr:\n{}\nstdout:\n{}", o.status, stderr(o), stdout(o));
     stdout(o)
 }
 

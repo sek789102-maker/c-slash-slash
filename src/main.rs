@@ -151,8 +151,35 @@ fn cmd_run(cli: &Cli) -> i32 {
         let _ = std::fs::remove_file(&exe);
     }
     match status {
-        Ok(s) => s.code().unwrap_or(1),
+        Ok(s) => exit_code(s),
         Err(e) => report(&format!("error: cannot execute `{}`: {e}", exe.display())),
+    }
+}
+
+/// The program's exit status; a crash is reported instead of passing silently.
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            let name = match sig {
+                4 => "SIGILL (illegal instruction: built for a newer CPU? try --portable)",
+                6 => "SIGABRT",
+                7 | 10 => "SIGBUS (misaligned or invalid memory access)",
+                8 => "SIGFPE (arithmetic error, e.g. integer division by zero)",
+                11 => "SIGSEGV (invalid memory access or stack overflow)",
+                _ => "a signal",
+            };
+            eprintln!("error: the program crashed with signal {sig}: {name}");
+            return 128 + sig;
+        }
+    }
+    match status.code() {
+        // 0xC00000FD / 0xC0000005 on Windows: stack overflow / access violation.
+        Some(c) if c as u32 == 0xC00000FD => report("error: the program crashed: stack overflow"),
+        Some(c) if c as u32 == 0xC0000005 => report("error: the program crashed: access violation"),
+        Some(c) => c,
+        None => 1,
     }
 }
 
