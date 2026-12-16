@@ -16,7 +16,7 @@ fn expected(name: &str) -> String {
 
 #[test]
 fn examples_match_compiled_output() {
-    for name in ["hello", "lang_tour", "tensor_ops", "stdlib_tour", "gpu_saxpy"] {
+    for name in ["hello", "god_mode", "lang_tour", "tensor_ops", "stdlib_tour", "gpu_saxpy"] {
         let out = c2c(&["interp", &example(&format!("{name}.c2"))]);
         assert!(out.status.success(), "{name}: {}", stderr(&out));
         assert_eq!(stdout(&out), expected(name), "{name}");

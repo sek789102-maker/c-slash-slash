@@ -161,7 +161,7 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
 ## Workflow
 - Build: `cargo build --release`; test: `cargo test`; lint: `cargo clippy --all-targets`
 - Run: `cargo run --release -- run examples/hello.c2`
-- Examples: `hello`, `lang_tour` (+ `lib/geometry.c2`), `tensor_ops`, `gpu_saxpy`, `stdlib_tour`;
+- Examples: `hello`, `god_mode` (showcase), `lang_tour` (+ `lib/geometry.c2`), `tensor_ops`, `gpu_saxpy`, `stdlib_tour`;
   benchmarks: `ai_bench`, `transformer_hw_control`. Expected outputs: `tests/expected/`.
 - Tests: unit tests next to each module (`lexer/tests.rs`, `parser/tests.rs`,
   `sema/tests/`, `ir/tests.rs`, `codegen/tests.rs`, `fmt/tests.rs`, `pkg/tests.rs`);

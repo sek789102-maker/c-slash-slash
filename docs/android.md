@@ -7,7 +7,7 @@ built-in [interpreter](cli.md#interpreter), compiled from this crate into
 
 Features: code editor with C// syntax colors, a row of symbol keys (`{ } ( ) [ ] ; ...`)
 for phone keyboards, ▶ Run / ■ Stop, Format (`c2c fmt`), the bundled examples
-(`hello`, `lang_tour`, `tensor_ops`, `stdlib_tour`, `gpu_saxpy`), compile and runtime
+(`hello`, `god_mode`, `lang_tour`, `tensor_ops`, `stdlib_tour`, `gpu_saxpy`), compile and runtime
 errors with source snippets, and the program is kept between sessions.
 
 ## Install

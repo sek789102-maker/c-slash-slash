@@ -1,0 +1,43 @@
+=== 1. Mandelbrot fractal ===
+          . . . - - - - - - - - - - . . . .
+        . . - - - - - - - - + * + - - - . .
+        . - - - - - - - - + + * + + - - - .
+      . - - - - - - - - + + * @ @ + + - - -
+      - - - - - - - - + @ * # @ # # + + - -
+    . - - - - - + + + + # @ @ @ @ @ @ * - -
+    - - - - + * + + + * @ @ @ @ @ @ @ * + -
+    - - - + + * # # * @ @ @ @ @ @ @ @ @ + -
+    - - + + * # @ @ @ @ @ @ @ @ @ @ @ # + -
+    @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ + + -
+    - - + + * # @ @ @ @ @ @ @ @ @ @ @ # + -
+    - - - + + * # # * @ @ @ @ @ @ @ @ @ + -
+    - - - - + * + + + * @ @ @ @ @ @ @ * + -
+    . - - - - - + + + + # @ @ @ @ @ @ * - -
+      - - - - - - - - + @ * # @ # # + + - -
+      . - - - - - - - - + + * @ @ + + - - -
+        . - - - - - - - - + + * + + - - - .
+        . . - - - - - - - - + * + - - - . .
+
+=== 2. Neural network learns XOR (backprop) ===
+epoch 0 | loss = 0.3037
+epoch 300 | loss = 0.0069
+epoch 600 | loss = 0.0017
+epoch 900 | loss = 7e-04
+epoch 1200 | loss = 3e-04
+epoch 1500 | loss = 2e-04
+0.0 XOR 0.0 -> 0.007 | want 0.0
+0.0 XOR 1.0 -> 0.986 | want 1.0
+1.0 XOR 0.0 -> 0.985 | want 1.0
+1.0 XOR 1.0 -> 0.019 | want 0.0
+
+=== 3. Self-attention: softmax(Q K^T / sqrt(d)) V ===
+token 0 attends most to token 1 | weight 0.437
+token 1 attends most to token 2 | weight 0.403
+token 2 attends most to token 2 | weight 0.429
+token 3 attends most to token 5 | weight 0.26
+token 4 attends most to token 4 | weight 0.4
+token 5 attends most to token 2 | weight 0.862
+output shape 6 x 16 | mean ~ 0.0
+
+=== 4. Primes below 20000 (parallel for + reduce) ===
+found 2262 primes, largest = 19997

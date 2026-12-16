@@ -1,0 +1,130 @@
+// god_mode.c2 — fractal art, a neural network that teaches itself XOR,
+// transformer self-attention and a prime hunt, all in one C// file.
+// Runs the same with `c2c run` (native) and `c2c interp` / the Android app.
+import "std/random.c2";
+import "std/math.c2";
+
+// ---------- helpers ----------
+fn shade(n: i64) -> str {
+    if n >= 40 { return "@"; }
+    if n > 12 { return "#"; }
+    if n > 7 { return "*"; }
+    if n > 4 { return "+"; }
+    if n > 2 { return "-"; }
+    if n > 1 { return "."; }
+    return " ";
+}
+
+fn show_row(m: &tensor<i64, [18, 22]>, r: i64) {
+    print(shade(m[r, 0]), shade(m[r, 1]), shade(m[r, 2]), shade(m[r, 3]), shade(m[r, 4]),
+        shade(m[r, 5]), shade(m[r, 6]), shade(m[r, 7]), shade(m[r, 8]), shade(m[r, 9]),
+        shade(m[r, 10]), shade(m[r, 11]), shade(m[r, 12]), shade(m[r, 13]), shade(m[r, 14]),
+        shade(m[r, 15]), shade(m[r, 16]), shade(m[r, 17]), shade(m[r, 18]), shade(m[r, 19]),
+        shade(m[r, 20]), shade(m[r, 21]));
+}
+
+// ---------- 1. Mandelbrot fractal ----------
+print("=== 1. Mandelbrot fractal ===");
+var iters: tensor<i64, [18, 22]>;
+parallel for row in 0..18 {
+    for col in 0..22 {
+        let cr = (col as f64) / 22.0 * 3.0 - 2.2;
+        let ci = (row as f64) / 18.0 * 2.4 - 1.2;
+        var zr = 0.0;
+        var zi = 0.0;
+        var n = 0;
+        while n < 40 && zr * zr + zi * zi < 4.0 {
+            let t = zr * zr - zi * zi + cr;
+            zi = 2.0 * zr * zi + ci;
+            zr = t;
+            n += 1;
+        }
+        iters[row, col] = n;
+    }
+}
+for r in 0..18 { show_row(iters, r); }
+
+// ---------- 2. A neural network learns XOR by itself ----------
+print("");
+print("=== 2. Neural network learns XOR (backprop) ===");
+var rng = rng_new(7);
+let X: tensor<f32, [4, 2]> = [0, 0, 0, 1, 1, 0, 1, 1];
+let Y: tensor<f32, [4, 1]> = [0, 1, 1, 0];
+var w1 = randn(rng, 2, 8, 1.0);
+var b1: tensor<f32, [8]>;
+var w2 = randn(rng, 8, 1, 1.0);
+var b2: tensor<f32, [1]>;
+let lr: f32 = 0.02;
+for epoch in 0..1501 {
+    // forward
+    let h = tanh(X @ w1 + b1);
+    let out = sigmoid(h @ w2 + b2);
+    // backward (cross-entropy + sigmoid => error = out - y)
+    let d_out = out - Y;
+    let dw2 = transpose(h) @ d_out;
+    let db2 = sum(d_out, 0);
+    let wt = transpose(w2);
+    let dh = (d_out @ wt) * (1.0 - h * h);
+    let dw1 = transpose(X) @ dh;
+    let db1 = sum(dh, 0);
+    // gradient descent
+    w2 -= dw2 * lr;
+    b2 -= db2 * lr;
+    w1 -= dw1 * lr;
+    b1 -= db1 * lr;
+    if epoch % 300 == 0 {
+        var loss = 0.0;
+        for i in 0..4 {
+            let e = (out[i, 0] - Y[i, 0]) as f64;
+            loss += e * e;
+        }
+        print("epoch", epoch, "| loss =", round(loss / 4.0 * 1e4) / 1e4);
+    }
+}
+let h = tanh(X @ w1 + b1);
+let pred = sigmoid(h @ w2 + b2);
+for i in 0..4 {
+    print(X[i, 0], "XOR", X[i, 1], "->", round(pred[i, 0] as f64 * 1000.0) / 1000.0,
+        "| want", Y[i, 0]);
+}
+
+// ---------- 3. Transformer self-attention ----------
+print("");
+print("=== 3. Self-attention: softmax(Q K^T / sqrt(d)) V ===");
+let tokens = 6;
+let d = 16;
+let x = randn(rng, tokens, d, 1.0);
+let wq = randn(rng, d, d, 0.25);
+let wk = randn(rng, d, d, 0.25);
+let wv = randn(rng, d, d, 0.25);
+let q = x @ wq;
+let k = x @ wk;
+let v = x @ wv;
+let kt = transpose(k);
+let scores = q @ kt * (1.0 / sqrt(d as f32));
+let attn = softmax(scores);
+let y = attn @ v;
+for t in 0..tokens {
+    var best = 0;
+    for j in 0..tokens { if attn[t, j] > attn[t, best] { best = j; } }
+    print("token", t, "attends most to token", best,
+        "| weight", round(attn[t, best] as f64 * 1000.0) / 1000.0);
+}
+let gamma: tensor<f32, [16]> = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+let beta: tensor<f32, [16]> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+let z = layernorm(gelu(y), gamma, beta);
+print("output shape", shape(z, 0), "x", shape(z, 1), "| mean ~", round(sum(z) as f64 / 96.0 * 1e4) / 1e4);
+
+// ---------- 4. Prime hunt on all cores ----------
+print("");
+print("=== 4. Primes below 20000 (parallel for + reduce) ===");
+var count = 0;
+var biggest: atomic<i64> = 0;
+parallel for n in 2..20000 reduce(+: count) {
+    if is_prime(n) {
+        count += 1;
+        var cur = atomic_load(biggest);
+        while n > cur && !atomic_cas(biggest, cur, n) { cur = atomic_load(biggest); }
+    }
+}
+print("found", count, "primes, largest =", atomic_load(biggest));

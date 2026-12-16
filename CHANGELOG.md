@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.1
+
+- New showcase example `god_mode.c2` (Mandelbrot fractal, a neural network trained with
+  backprop, self-attention, parallel prime search), also in the Android app's Examples.
+
 ## v0.5.0 — Interpreter & Android app
 
 - `c2c interp file.c2`: a built-in interpreter that runs C// without a C++ compiler. Output

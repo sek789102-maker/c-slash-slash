@@ -36,6 +36,12 @@ fn tensor_ops_engine() {
 }
 
 #[test]
+fn god_mode_showcase() {
+    check("god_mode", &[]);
+    check("god_mode", &["--debug"]);
+}
+
+#[test]
 fn stdlib_tour() {
     check("stdlib_tour", &[]);
     check("stdlib_tour", &["--cxx", "g++"]);
