@@ -159,3 +159,31 @@ pub fn cmd_check(args: &[String]) -> i32 {
         Err(e) => report(&e),
     }
 }
+
+/// `c2c interp <file.c2>`: runs a program with the built-in interpreter (no C++
+/// compiler needed; slower than `c2c run`).
+pub fn cmd_interp(args: &[String]) -> i32 {
+    let file = match args.iter().find(|a| !a.starts_with('-')) {
+        Some(f) => PathBuf::from(f),
+        None => match current_root().and_then(|r| Manifest::load(&r)) {
+            Ok(m) => m.entry,
+            Err(e) => return report(&format!("error: usage: c2c interp <file.c2> ({})", e.trim_start_matches("error: "))),
+        },
+    };
+    let loaded = c2c::driver::load(&file).and_then(|(mut program, sources)| {
+        c2c::sema::check_program(&mut program).map_err(|e| e.render(&sources))?;
+        Ok((program, sources))
+    });
+    let (program, sources) = match loaded {
+        Ok(p) => p,
+        Err(e) => return report(&e),
+    };
+    let outcome = c2c::interp::run_program(&program, &sources, &c2c::interp::Options::default());
+    use std::io::Write;
+    let _ = std::io::stdout().write_all(outcome.stdout.as_bytes());
+    let _ = std::io::stdout().flush();
+    if let Some(e) = &outcome.error {
+        report(e);
+    }
+    outcome.exit_code
+}

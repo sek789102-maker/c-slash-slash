@@ -53,6 +53,24 @@ pub enum Kind {
     Struct(String),
 }
 
+/// The shape of a type without its parameters; cached per thread, so checks like
+/// `is_tensor` in hot paths (the interpreter) take no lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    Prim,
+    Tensor,
+    Ptr,
+    Ref,
+    Vec,
+    Atomic,
+    Device,
+    Struct,
+}
+
+thread_local! {
+    static CLASSES: std::cell::RefCell<Vec<Option<Class>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 const PRIMS: [Kind; 15] = [
     Kind::Void,
     Kind::I8,
@@ -146,6 +164,39 @@ impl Type {
         })
     }
 
+    /// Scalars, bool, str and void: no interner lookup needed (fast checks in hot paths).
+    pub fn is_primitive(self) -> bool {
+        (self.0 as usize) < PRIMS.len()
+    }
+
+    pub fn class(self) -> Class {
+        if self.is_primitive() {
+            return Class::Prim;
+        }
+        let i = self.0 as usize;
+        if let Some(Some(c)) = CLASSES.with(|c| c.borrow().get(i).copied()) {
+            return c;
+        }
+        let c = match self.kind() {
+            Kind::Tensor { .. } => Class::Tensor,
+            Kind::Ptr { .. } => Class::Ptr,
+            Kind::Ref { .. } => Class::Ref,
+            Kind::Vec { .. } => Class::Vec,
+            Kind::Atomic(_) => Class::Atomic,
+            Kind::Device(_) => Class::Device,
+            Kind::Struct(_) => Class::Struct,
+            _ => Class::Prim,
+        };
+        CLASSES.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.len() <= i {
+                cache.resize(i + 1, None);
+            }
+            cache[i] = Some(c);
+        });
+        c
+    }
+
     pub fn is_int(self) -> bool {
         (1..=8).contains(&self.0)
     }
@@ -180,7 +231,7 @@ impl Type {
     }
 
     pub fn is_tensor(self) -> bool {
-        self.as_tensor().is_some()
+        self.class() == Class::Tensor
     }
 
     pub fn as_ptr(self) -> Option<(Type, bool)> {

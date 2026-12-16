@@ -140,11 +140,13 @@ pub fn find_root(start: &Path) -> Option<PathBuf> {
     start.ancestors().find(|d| d.join(MANIFEST).is_file()).map(Path::to_path_buf)
 }
 
-/// A file the compiler loads: on disk, or embedded in the compiler (standard library).
+/// A file the compiler loads: on disk, embedded in the compiler (standard library), or
+/// in memory (`name`, `text`, and the other in-memory files it may import).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Unit {
     File(PathBuf),
     Std(&'static str, &'static str),
+    Virtual(String, String, std::rc::Rc<Vec<(String, String)>>),
 }
 
 impl Unit {
@@ -153,6 +155,7 @@ impl Unit {
         match self {
             Unit::File(p) => std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()).display().to_string(),
             Unit::Std(name, _) => format!("<std>/{name}"),
+            Unit::Virtual(name, ..) => format!("<mem>/{name}"),
         }
     }
 
@@ -160,6 +163,7 @@ impl Unit {
         match self {
             Unit::File(p) => p.display().to_string(),
             Unit::Std(name, _) => format!("<std>/{name}"),
+            Unit::Virtual(name, ..) => name.clone(),
         }
     }
 
@@ -167,6 +171,7 @@ impl Unit {
         match self {
             Unit::File(p) => std::fs::read_to_string(p),
             Unit::Std(_, text) => Ok(text.to_string()),
+            Unit::Virtual(_, text, _) => Ok(text.clone()),
         }
     }
 }
@@ -179,6 +184,15 @@ pub fn resolve_import(from: &Unit, spec: &str) -> Result<Unit, String> {
             let known = crate::stdlib::MODULES.iter().map(|(n, _)| format!("std/{n}.c2")).collect::<Vec<_>>().join(", ");
             format!("no standard library module `{spec}` (available: {known})")
         });
+    }
+    if let Unit::Virtual(name, _, files) = from {
+        let dir = name.rsplit_once('/').map(|(d, _)| format!("{d}/")).unwrap_or_default();
+        let want = format!("{dir}{spec}");
+        return files
+            .iter()
+            .find(|(n, _)| *n == want)
+            .map(|(n, t)| Unit::Virtual(n.clone(), t.clone(), files.clone()))
+            .ok_or_else(|| format!("cannot find `{spec}` (only `std/...` and the bundled files can be imported here)"));
     }
     let Unit::File(path) = from else {
         return Err(format!("standard library files can only import `std/...`, not `{spec}`"));

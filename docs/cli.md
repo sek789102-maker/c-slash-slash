@@ -4,6 +4,8 @@
 c2c build <file.c2> [-o <output>] [options]   Compile to a native executable
 c2c run   <file.c2> [options]                 Compile and run immediately
 c2c emit  <file.c2> [options]                 Print the generated C++20 (or CUDA) code
+c2c check <file.c2>                           Type-check only (fast, for editors)
+c2c interp <file.c2>                          Run with the built-in interpreter (no C++ compiler)
 c2c fmt   [--check] <files or dirs...>        Format .c2 files in place
 c2c new <dir> [--lib]                         Create a package
 c2c build | run                               Inside a package: build/run its entry point
@@ -26,6 +28,23 @@ c2c --help | --version
 | `--keep-cpp` | Keep the generated C++ next to the executable |
 | `--ir` | (`emit`) print the kernel-fusion plan instead of C++ |
 | `--no-line` | (`emit`) omit `#line` directives |
+
+## Interpreter
+
+`c2c interp file.c2` runs a program without compiling it, so it works on machines with
+no C++ compiler (it is also the engine of the [Android app](android.md)). Output is
+identical to `c2c run`: the same integer wrapping, `f32`/`f16`/`bf16` rounding, tensor
+operators and number formatting (the test suite checks every example and the regression
+corpus against the compiled programs). Differences:
+
+* It is much slower for scalar loops (roughly 100-200 ns per loop step; tensor builtins
+  such as `@`, `softmax` and `sum` run as native Rust loops).
+* `parallel for`, `simd for` and GPU kernels run sequentially (results are the same).
+* `extern "C"` functions are limited to `strlen`, `abs`, `labs`, `llabs` and C math
+  functions; real hardware addresses (`0x4000_0000 as *volatile u32`) cannot be accessed
+  (use `mmio_sim`).
+* Runtime errors (division by zero, out-of-bounds index, stack overflow) are always
+  checked and reported with the `.c2` location.
 
 ## Formatting
 

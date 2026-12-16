@@ -149,5 +149,8 @@ fn integer_arithmetic_matches_reference() {
             assert_eq!(g, w, "mismatch for `{line}`");
         }
         assert_eq!(got.lines().count(), expected.lines().count());
+        // The interpreter must agree with the reference too.
+        let interp = c2c::interp::run_source("fuzz.c2", &src, &c2c::interp::Options::default());
+        assert_eq!((interp.stdout.as_str(), interp.error), (expected.as_str(), None), "interpreter:\n{src}");
     }
 }

@@ -29,10 +29,20 @@ pub struct BuildOptions {
 /// resolved by [`crate::pkg::resolve_import`]: `std/...`, package dependencies, or paths
 /// relative to the importing file. Only the main file may contain statements.
 pub fn load(main: &Path) -> Result<(Program, SourceMap), String> {
+    load_unit(Unit::File(main.to_path_buf()))
+}
+
+/// Loads an in-memory program; it may import `std/...` and the given in-memory `files`
+/// (paths relative to `name`).
+pub fn load_text(name: &str, text: &str, files: &[(String, String)]) -> Result<(Program, SourceMap), String> {
+    load_unit(Unit::Virtual(name.to_string(), text.to_string(), std::rc::Rc::new(files.to_vec())))
+}
+
+fn load_unit(main: Unit) -> Result<(Program, SourceMap), String> {
     let mut sources = SourceMap::default();
     let mut modules = Vec::new();
     let mut seen: Vec<String> = Vec::new();
-    let mut queue = vec![(Unit::File(main.to_path_buf()), None)];
+    let mut queue = vec![(main, None)];
     while let Some((unit, from)) = queue.pop() {
         let key = unit.key();
         if seen.contains(&key) {

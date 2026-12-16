@@ -15,6 +15,7 @@ USAGE:
     c2c run   <file.c2> [options]                 Compile and run immediately
     c2c emit  <file.c2> [options]                 Print the generated C++20 (or CUDA) code
     c2c check <file.c2>                           Type-check only (no C++ build; fast, for editors)
+    c2c interp <file.c2>                          Run with the built-in interpreter (no C++ compiler needed)
     c2c fmt   [--check] <files or dirs...>        Format .c2 files in place (--check: only report)
     c2c fmt   -                                   Format standard input to standard output
 
@@ -102,6 +103,7 @@ fn main() {
         Some("fmt") => exit(tools::cmd_fmt(&args[1..])),
         Some("new") => exit(tools::cmd_new(&args[1..])),
         Some("check") => exit(tools::cmd_check(&args[1..])),
+        Some("interp") => exit(tools::cmd_interp(&args[1..])),
         Some("fetch") => exit(tools::cmd_fetch(false)),
         Some("update") => exit(tools::cmd_fetch(true)),
         _ => {}

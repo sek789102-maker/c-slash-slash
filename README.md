@@ -40,7 +40,8 @@ print("multiples of 7:", regs[0]);
 - **GPU:** `@kernel fn`, `launch k[grid, block](...)`, `device<T>`; emulated on the CPU by
   default, or emitted as CUDA C++ with `--target cuda`.
 - **Developer experience:** errors with source snippets, notes and "did you mean"
-  suggestions; `c2c fmt` formatter; `c2c check`; packages (`c2.toml`, path and git
+  suggestions; `c2c fmt` formatter; `c2c check`; `c2c interp` (built-in interpreter,
+  no C++ compiler needed); an Android app; packages (`c2.toml`, path and git
   dependencies, `c2.lock`); a standard library (`std/math`, `std/random`, `std/stats`,
   `std/bits`, `std/time`); VS Code and Vim support; `#line` directives and `--debug`
   bounds checks.
@@ -57,6 +58,7 @@ cargo build --release
 export PATH="$PWD/target/release:$PATH"
 c2c new hello && (cd hello && c2c run)          # a new package
 c2c run examples/hello.c2
+c2c interp examples/hello.c2                    # no C++ compiler needed
 c2c run examples/transformer_hw_control.c2
 c2c emit --ir examples/tensor_ops.c2            # fusion plan
 c2c emit --target cuda examples/gpu_saxpy.c2    # CUDA C++
