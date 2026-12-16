@@ -20,6 +20,9 @@ pub const CORE: &str = r#"
 #include <type_traits>
 #include <utility>
 
+#if defined(_WIN32)
+#include <malloc.h>
+#endif
 #if defined(__APPLE__)
 #define C2_SYM(name) "_" name
 #else

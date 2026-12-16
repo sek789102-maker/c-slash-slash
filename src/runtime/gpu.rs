@@ -20,10 +20,10 @@ struct Device {
     Device& operator=(const Device&) = delete;
     Device(Device&& o) noexcept : d(o.d), n(o.n) { o.d = nullptr, o.n = 0; }
     Device& operator=(Device&& o) noexcept {
-        if (this != &o) std::free(d), d = o.d, n = o.n, o.d = nullptr, o.n = 0;
+        if (this != &o) free_bytes(d), d = o.d, n = o.n, o.d = nullptr, o.n = 0;
         return *this;
     }
-    ~Device() { std::free(d); }
+    ~Device() { free_bytes(d); }
 };
 template <class T, class X>
 inline void to_device(Device<T>& dev, const X& x, const char* file, int line) noexcept {

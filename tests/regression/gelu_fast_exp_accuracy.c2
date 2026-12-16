@@ -1,0 +1,5 @@
+// The fused GELU uses fast_exp instead of std::tanh: keep it accurate.
+// expect: -0.159 0.0 0.841 1.955
+let t: tensor<f32, [4]> = [-1, 0, 1, 2];
+let g = gelu(t);
+print(round(g[0] * 1000.0) / 1000.0, g[1], round(g[2] * 1000.0) / 1000.0, round(g[3] * 1000.0) / 1000.0);

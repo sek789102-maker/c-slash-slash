@@ -1,0 +1,4 @@
+// An extern "C" function may not shadow a builtin.
+// expect-error: abs
+extern "C" fn abs(x: i64) -> i64;
+print(abs(-3));

@@ -55,13 +55,13 @@ struct Scratch {
     std::size_t cap = 0;
     void* get(std::size_t bytes) noexcept {
         if (bytes > cap) {
-            std::free(p);
+            free_bytes(p);
             p = alloc_bytes(static_cast<i64>(bytes));
             cap = bytes;
         }
         return p;
     }
-    ~Scratch() { std::free(p); }
+    ~Scratch() { free_bytes(p); }
 };
 
 /// Packs rows [r0, r0+rows) of A (all K columns) into MR-tall panels, zero padded.
@@ -149,7 +149,7 @@ inline void gemm(View<TA, 2> A, View<TB, 2> B, Epi&& epi, const char* file, int 
     } else {
         for (i64 j = 0; j < jobs; ++j) job(static_cast<unsigned>(j));
     }
-    std::free(bp);
+    free_bytes(bp);
 }
 }  // namespace c2rt
 "#;

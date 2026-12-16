@@ -5,8 +5,16 @@ on:
   pull_request:
 
 jobs:
-  test:
+  # Full suite on Linux with both host compilers.
+  linux:
+    name: linux (${{ matrix.cxx }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [clang++, g++]
+    env:
+      CXX: ${{ matrix.cxx }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -18,9 +26,52 @@ jobs:
         run: cargo build --verbose
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
-      - name: Tests
+      - name: Tests (unit, integration, regression, fuzz smoke)
         run: cargo test
+      - name: Formatting of .c2 sources
+        run: ./target/debug/c2c fmt --check examples src/stdlib tests/regression
       - name: File length rule (<= 400 lines)
         run: |
           long=$(find src tests examples -type f -exec wc -l {} + | awk '$2 != "total" && $1 > 400')
           if [ -n "$long" ]; then echo "$long"; exit 1; fi
+
+  # Cross builds: AArch64 Linux (run under QEMU) and Windows x64 (MinGW-w64 link).
+  cross:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cross toolchains
+        run: sudo apt-get update && sudo apt-get install -y g++-aarch64-linux-gnu qemu-user g++-mingw-w64-x86-64-posix
+      - run: cargo build
+      - run: scripts/cross_check.sh
+
+  # Longer fuzzing campaign (deterministic seed per run number).
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fuzz (20x)
+        run: cargo test --release --test fuzz
+        env:
+          C2_FUZZ_ITERS: 20
+          C2_FUZZ_SEED: ${{ github.run_number }}
+
+  # Native macOS (Apple Clang, ARM64) and Windows (MinGW g++). Not yet verified on real
+  # machines by the maintainers, so failures are reported but do not block merging.
+  native:
+    name: native (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build
+      - name: Tests
+        run: cargo test -- --test-threads=2

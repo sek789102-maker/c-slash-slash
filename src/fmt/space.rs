@@ -45,3 +45,15 @@ pub fn between(a: &RawToken, ra: Role, b: &RawToken, rb: Role) -> bool {
         _ => true,
     }
 }
+
+/// Would printing token `next` right after the back-to-back tokens `glued` lex
+/// differently (`- >` → `->`, `2 . 0` → `2.0`, `a b` → `ab`)?
+pub fn would_fuse(toks: &[RawToken], glued: &[usize], next: usize) -> bool {
+    let joined: String = glued.iter().chain([&next]).map(|&k| toks[k].text.as_str()).collect();
+    match crate::lexer::tokenize_raw(&joined) {
+        Ok(t) => {
+            t.len() != glued.len() + 2 || glued.iter().chain([&next]).zip(&t).any(|(&k, r)| r.token.kind != toks[k].token.kind)
+        }
+        Err(_) => true,
+    }
+}

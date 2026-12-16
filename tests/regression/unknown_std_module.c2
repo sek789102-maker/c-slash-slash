@@ -1,0 +1,4 @@
+// Unknown standard library modules list the available ones.
+// expect-error: no standard library module `std/nope.c2`
+// expect-error: std/math.c2
+import "std/nope.c2";

@@ -1,0 +1,8 @@
+// GEMM with a fused bias + relu epilogue against a scalar reference.
+// [[1,-2,3],[4,5,-6]] @ [[1,2],[3,4],[5,6]] = [[10,12],[-11,-8]]
+// expect: 0.0 12.5 0.0 0.0
+let a: tensor<f32, [2, 3]> = [1, -2, 3, 4, 5, -6];
+let b: tensor<f32, [3, 2]> = [1, 2, 3, 4, 5, 6];
+let bias: tensor<f32, [2]> = [-10, 0.5];
+let y = relu(a @ b + bias);
+print(y[0, 0], y[0, 1], y[1, 0], y[1, 1]);

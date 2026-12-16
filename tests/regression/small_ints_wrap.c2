@@ -1,0 +1,7 @@
+// u8 / i8 arithmetic wraps at the type width.
+// expect: 4 -128 -56
+var x: u8 = 250;
+x += 10;
+let m: i8 = -128;
+let y: i8 = 100;
+print(x, m, y + y);

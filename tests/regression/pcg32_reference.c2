@@ -1,0 +1,5 @@
+// std/random reproduces the PCG32 reference sequence (pcg32_srandom(42, 54)).
+// expect: 2707161783 2068313097 3122475824
+import "std/random.c2";
+var r = rng_seeded(42, 54);
+print(rng_u32(r), rng_u32(r), rng_u32(r));

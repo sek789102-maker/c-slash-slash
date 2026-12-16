@@ -21,9 +21,36 @@ struct Fixed {
 
 inline void* alloc_bytes(i64 bytes) noexcept {
     std::size_t sz = (static_cast<std::size_t>(bytes > 0 ? bytes : 1) + 63) & ~std::size_t(63);
+#if defined(_WIN32)
+    void* p = _aligned_malloc(sz, 64);  // Windows has no std::aligned_alloc
+#else
     void* p = std::aligned_alloc(64, sz);
+#endif
     if (!p) fail("<runtime>", 0, "out of memory", bytes, 0);
     return p;
+}
+
+inline void free_bytes(void* p) noexcept {
+#if defined(_WIN32)
+    _aligned_free(p);
+#else
+    std::free(p);
+#endif
+}
+
+/// Opens a file for save/load. Portable programs may write `/tmp/...`: on Windows that
+/// prefix maps to the user's temp directory.
+inline std::FILE* open_file(std::string_view path, const char* mode) noexcept {
+    char name[4096];
+#if defined(_WIN32)
+    if (path.substr(0, 5) == "/tmp/") {
+        const char* tmp = std::getenv("TEMP");
+        std::snprintf(name, sizeof name, "%s\\%.*s", tmp ? tmp : ".", static_cast<int>(path.size() - 5), path.data() + 5);
+        return std::fopen(name, mode);
+    }
+#endif
+    std::snprintf(name, sizeof name, "%.*s", static_cast<int>(path.size()), path.data());
+    return std::fopen(name, mode);
 }
 
 template <class T, int R>
@@ -48,14 +75,14 @@ struct Heap {
     }
     Heap& operator=(Heap&& o) noexcept {
         if (this != &o) {
-            std::free(d);
+            free_bytes(d);
             d = o.d;
             o.d = nullptr;
             for (int k = 0; k < R; ++k) n[k] = o.n[k], o.n[k] = 0;
         }
         return *this;
     }
-    ~Heap() { std::free(d); }
+    ~Heap() { free_bytes(d); }
     i64 size() const noexcept {
         i64 t = 1;
         for (int k = 0; k < R; ++k) t *= n[k];
@@ -265,9 +292,7 @@ inline bool save(std::string_view path, const X& x) noexcept {
     using T = std::remove_pointer_t<decltype(v.d)>;
     constexpr int R = sizeof(v.n) / sizeof(i64);
     auto h = to_heap(v);
-    char name[4096];
-    std::snprintf(name, sizeof name, "%.*s", static_cast<int>(path.size()), path.data());
-    std::FILE* f = std::fopen(name, "wb");
+    std::FILE* f = open_file(path, "wb");
     if (!f) return false;
     const std::int32_t hdr[3] = {0x31543243, static_cast<std::int32_t>(sizeof(T)), R};
     bool ok = std::fwrite(hdr, sizeof hdr, 1, f) == 1 && std::fwrite(h.n, sizeof(i64), R, f) == static_cast<std::size_t>(R);
@@ -280,9 +305,7 @@ inline bool load(std::string_view path, const X& x) noexcept {
     auto v = view(x);
     using T = std::remove_pointer_t<decltype(v.d)>;
     constexpr int R = sizeof(v.n) / sizeof(i64);
-    char name[4096];
-    std::snprintf(name, sizeof name, "%.*s", static_cast<int>(path.size()), path.data());
-    std::FILE* f = std::fopen(name, "rb");
+    std::FILE* f = open_file(path, "rb");
     if (!f) return false;
     std::int32_t hdr[3];
     i64 n[R];

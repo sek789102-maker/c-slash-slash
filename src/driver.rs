@@ -127,7 +127,33 @@ pub fn find_cxx(explicit: Option<&str>) -> Result<String, String> {
         .ok_or_else(|| "error: no C++ compiler found: install clang++ or g++, or set $CXX".into())
 }
 
-pub fn cxx_flags(portable: bool, debug: bool) -> Vec<&'static str> {
+/// The flag that tunes code for the host CPU: `-march=native` (x86, GCC, recent
+/// Clang) or `-mcpu=native` (Apple Clang on ARM, older Clang on AArch64); probed once
+/// per compiler.
+pub fn native_flag(cxx: &str) -> Option<&'static str> {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Vec<(String, Option<&'static str>)>> = Mutex::new(Vec::new());
+    if let Some((_, flag)) = CACHE.lock().ok()?.iter().find(|(c, _)| c == cxx) {
+        return *flag;
+    }
+    let src = temp_path(Path::new("native-probe"), "cpp");
+    let obj = temp_path(Path::new("native-probe"), "o");
+    let flag = std::fs::write(&src, "int main() { return 0; }\n").ok().and_then(|_| {
+        ["-march=native", "-mcpu=native"].into_iter().find(|flag| {
+            Command::new(cxx).args([*flag, "-c", "-x", "c++"]).arg(&src).arg("-o").arg(&obj).output().is_ok_and(|o| o.status.success())
+        })
+    });
+    let _ = std::fs::remove_file(&src);
+    let _ = std::fs::remove_file(&obj);
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.push((cxx.to_string(), flag));
+    }
+    flag
+}
+
+/// Flags for the host C++ compiler (`-march=native` style tuning is added separately,
+/// see [`native_flag`]).
+pub fn cxx_flags(debug: bool) -> Vec<&'static str> {
     let mut flags = vec![
         "-std=c++20",
         "-fno-exceptions",
@@ -138,9 +164,6 @@ pub fn cxx_flags(portable: bool, debug: bool) -> Vec<&'static str> {
         "-Wno-unknown-pragmas",
     ];
     flags.extend(if debug { ["-O1", "-g"] } else { ["-O3", "-DNDEBUG"] });
-    if !portable {
-        flags.push("-march=native");
-    }
     flags
 }
 
@@ -191,7 +214,10 @@ pub fn build_file(input: &Path, output: &Path, opts: &BuildOptions) -> Result<&'
     if cuda {
         cmd.args(["-std=c++20", "-O3", "-x", "cu", "--expt-relaxed-constexpr", "-Xcompiler", "-pthread"]);
     } else {
-        cmd.args(cxx_flags(opts.portable, opts.codegen.debug));
+        cmd.args(cxx_flags(opts.codegen.debug));
+        if !opts.portable {
+            cmd.args(native_flag(&cxx));
+        }
         if backend == "OpenMP" {
             cmd.arg("-fopenmp");
         }
@@ -221,5 +247,7 @@ pub fn build_file(input: &Path, output: &Path, opts: &BuildOptions) -> Result<&'
 pub fn temp_path(hint: &Path, ext: &str) -> PathBuf {
     let stem = hint.file_stem().and_then(|s| s.to_str()).unwrap_or("c2");
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    std::env::temp_dir().join(format!("c2c-{stem}-{}-{nanos}.{ext}", std::process::id()))
+    let ext = if ext == "bin" { std::env::consts::EXE_EXTENSION } else { ext };
+    let dot = if ext.is_empty() { "" } else { "." };
+    std::env::temp_dir().join(format!("c2c-{stem}-{}-{nanos}{dot}{ext}", std::process::id()))
 }

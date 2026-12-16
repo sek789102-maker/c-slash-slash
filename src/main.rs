@@ -128,7 +128,7 @@ pub(crate) fn report(msg: &str) -> i32 {
 }
 
 fn cmd_build(cli: &Cli) -> i32 {
-    let output = cli.output.clone().unwrap_or_else(|| cli.input.with_extension(""));
+    let output = cli.output.clone().unwrap_or_else(|| cli.input.with_extension(std::env::consts::EXE_EXTENSION));
     match driver::build_file(&cli.input, &output, &cli.opts) {
         Ok(backend) => {
             println!("c2c: built {} (parallel backend: {backend})", output.display());

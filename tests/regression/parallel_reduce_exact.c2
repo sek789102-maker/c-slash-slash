@@ -1,0 +1,7 @@
+// parallel for + reduce must give the exact sequential integer sum.
+// expect: 499999500000 true
+var s: i64 = 0;
+parallel for i in 0..1000000 reduce(+: s) { s += i; }
+var hits: atomic<i64> = 0;
+parallel for i in 0..1000 { atomic_add(hits, 1); }
+print(s, atomic_load(hits) == 1000);

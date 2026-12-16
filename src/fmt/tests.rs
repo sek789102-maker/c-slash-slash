@@ -46,3 +46,12 @@ fn idempotent_and_token_preserving_on_examples() {
         assert_eq!(kinds(&src), kinds(&once), "token stream changed: {}", path.display());
     }
 }
+
+#[test]
+fn never_glues_tokens_into_new_ones() {
+    // Found by tests/fuzz.rs: `- >` must not become `->`, nor `2 . 0` become `2.0`.
+    for src in ["let a = b - > c;", "let x = 2 . 0;", "let y = a . . b;", "x = = y;", "a < < b;"] {
+        let kinds = |s: &str| tokenize_raw(s).unwrap().into_iter().map(|t| t.token.kind).collect::<Vec<_>>();
+        assert_eq!(kinds(src), kinds(&fmt(src)), "{src:?} became {:?}", fmt(src));
+    }
+}

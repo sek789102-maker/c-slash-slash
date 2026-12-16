@@ -1,0 +1,5 @@
+// `inline fn` emitted `[[gnu::always_inline]]` after `static` (a C++ error).
+// expect: 9.0 16
+inline fn sq(x: f64) -> f64 { return x * x; }
+inline fn sqi(x: i64) -> i64 { return x * x; }
+print(sq(3.0), sqi(4));

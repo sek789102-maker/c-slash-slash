@@ -1,0 +1,5 @@
+// Misspelled names get a suggestion.
+// expect-error: undeclared variable `totl`
+// expect-error: help: did you mean `total`?
+let total = 3;
+print(totl);

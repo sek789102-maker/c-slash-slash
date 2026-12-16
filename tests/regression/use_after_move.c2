@@ -1,0 +1,6 @@
+// Heap tensors move; using one afterwards points at the move.
+// expect-error: use of moved value `a`
+// expect-error: `a` was moved here
+let a: tensor<f32, [?]> = zeros(4);
+let b = a;
+print(a[0], b[0]);

@@ -1,0 +1,6 @@
+// Literal-only expressions are i64 (found by the differential fuzzer).
+// expect: -43254674917331
+// expect: 9223372036854775808 18446744073709551615
+print(646081122653955 - 1418015268813736207 >> 15);
+let one: u64 = 1;
+print(one << 63, ~(0 as u64));

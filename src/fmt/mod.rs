@@ -60,6 +60,8 @@ struct Printer {
     last: Option<usize>,
     /// A block comment ended the current line's text: separate the next token.
     after_comment: bool,
+    /// Tokens printed back to back since the last space (checked for re-lexing).
+    glued: Vec<usize>,
 }
 
 impl Printer {
@@ -139,9 +141,15 @@ impl Printer {
                 self.content_indent() + if self.continues(toks, roles) { INDENT } else { 0 }
             };
             self.start_line(indent, closer);
-        } else if self.after_comment || self.last.is_some_and(|l| space::between(&toks[l], roles[l], &toks[i], role)) {
+            self.glued.clear();
+        } else if self.after_comment
+            || self.last.is_some_and(|l| space::between(&toks[l], roles[l], &toks[i], role))
+            || space::would_fuse(toks, &self.glued, i)
+        {
             self.cur.push(' ');
+            self.glued.clear();
         }
+        self.glued.push(i);
         self.after_comment = false;
         self.cur.push_str(&toks[i].text);
         self.last = Some(i);
