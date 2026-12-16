@@ -3,7 +3,7 @@
 
 use super::Sema;
 use crate::ast::{Expr, ExprKind, UnOp};
-use crate::diagnostics::{err, Result};
+use crate::diagnostics::{err, suggest, CompileError, Result};
 use crate::types::Type;
 
 /// How a place is used.
@@ -32,11 +32,20 @@ impl Sema {
                         e.ty = Some(t);
                         return Ok(t);
                     }
-                    return err(format!("undeclared variable `{name}`"), span);
+                    let e = CompileError::new(format!("undeclared variable `{name}`"), span);
+                    return Err(match self.suggest_var(&name) {
+                        Some(h) => e.with_help(h),
+                        None => e,
+                    });
                 };
-                let (ty, mutable, moved) = (b.ty, b.mutable, b.moved);
+                let (ty, mutable, moved, moved_at) = (b.ty, b.mutable, b.moved, b.moved_at);
                 if moved {
-                    return err(format!("use of moved value `{name}` (it was moved earlier)"), span);
+                    let mut e = CompileError::new(format!("use of moved value `{name}`"), span)
+                        .with_help("pass it to a `&T` parameter to borrow it, or re-assign it before use");
+                    if let Some(at) = moved_at {
+                        e = e.with_note(format!("`{name}` was moved here"), at);
+                    }
+                    return Err(e);
                 }
                 if access != Access::Read && !mutable {
                     return err(
@@ -58,7 +67,14 @@ impl Sema {
                 };
                 match self.structs[&sname].fields.iter().find(|(n, _)| *n == field) {
                     Some((_, t)) => *t,
-                    None => return err(format!("struct `{sname}` has no field `{field}`"), span),
+                    None => {
+                        let fields = &self.structs[&sname].fields;
+                        let e = CompileError::new(format!("struct `{sname}` has no field `{field}`"), span);
+                        let names: Vec<String> = fields.iter().map(|(n, _)| n.clone()).collect();
+                        let help = suggest(&field, names.iter().map(String::as_str))
+                            .unwrap_or_else(|| format!("available fields: {}", names.join(", ")));
+                        return Err(e.with_help(help));
+                    }
                 }
             }
             ExprKind::Index(base, args) => {
@@ -131,6 +147,7 @@ impl Sema {
                     );
                 }
                 b.moved = true;
+                b.moved_at = Some(e.span);
                 Ok(())
             }
             ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Unary(UnOp::Deref, _) => err(

@@ -243,7 +243,11 @@ impl Sema {
             }
             for r in &l.reduce {
                 let Some((b, scope)) = self.lookup(&r.name) else {
-                    return err(format!("undeclared variable `{}`", r.name), r.span);
+                    let e = crate::diagnostics::CompileError::new(format!("undeclared variable `{}`", r.name), r.span);
+                    return Err(match self.suggest_var(&r.name) {
+                        Some(h) => e.with_help(h),
+                        None => e,
+                    });
                 };
                 if !b.mutable || !b.ty.is_numeric() {
                     return err(

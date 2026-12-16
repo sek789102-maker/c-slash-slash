@@ -1,0 +1,30 @@
+//! The C// (C-Slash-Slash) compiler as a library: everything the `c2c` CLI does is
+//! available here for tools, tests and fuzzers.
+//!
+//! Pipeline: [`lexer`] → [`parser`] → [`sema`] → [`ir`] (fusion) → [`codegen`] → host
+//! compiler ([`driver`]). Developer tools: [`fmt`] (formatter), [`pkg`] (packages),
+//! [`stdlib`] (embedded standard library).
+
+pub mod ast;
+pub mod codegen;
+pub mod diagnostics;
+pub mod driver;
+pub mod fmt;
+pub mod ir;
+pub mod lexer;
+pub mod parser;
+pub mod runtime;
+pub mod sema;
+pub mod source;
+pub mod token;
+pub mod types;
+
+/// Runs lexer, parser and sema on one in-memory file (no imports). Used by fuzzers and
+/// editor tooling; never panics on any input.
+pub fn check_source(text: &str) -> diagnostics::Result<ast::Program> {
+    let tokens = lexer::tokenize(text, 0)?;
+    let module = parser::parse_module(tokens)?;
+    let mut program = driver::merge(vec![module]);
+    sema::check_program(&mut program)?;
+    Ok(program)
+}

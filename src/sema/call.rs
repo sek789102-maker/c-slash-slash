@@ -18,6 +18,18 @@ const ATOMIC: &[&str] = &["atomic_load", "atomic_store", "atomic_add", "atomic_s
 const GPU: &[&str] = &["device_alloc", "to_device", "to_host"];
 const GPU_IDS: &[&str] = &["global_id", "thread_id", "block_id", "block_dim", "grid_dim"];
 
+/// Every builtin function name (for suggestions).
+pub fn builtin_names() -> impl Iterator<Item = &'static str> {
+    ["print"]
+        .into_iter()
+        .chain(UNARY_MATH.iter().copied())
+        .chain(SCALAR.iter().copied())
+        .chain(ATOMIC.iter().copied())
+        .chain(GPU.iter().copied())
+        .chain(GPU_IDS.iter().copied())
+        .chain(super::tensor::TENSOR_BUILTINS.iter().copied())
+}
+
 /// Names that user functions may not take.
 pub fn is_reserved(name: &str) -> bool {
     name == "print"
@@ -109,7 +121,13 @@ impl Sema {
                 }
                 Ok(t)
             }
-            _ => err(format!("unknown function `{name}`"), span),
+            _ => {
+                let e = crate::diagnostics::CompileError::new(format!("unknown function `{name}`"), span);
+                Err(match self.suggest_fn(name) {
+                    Some(h) => e.with_help(h),
+                    None => e,
+                })
+            }
         }
     }
 

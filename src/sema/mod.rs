@@ -56,6 +56,8 @@ pub struct Binding {
     /// Bound to a `&T` / `&mut T` parameter: may not be moved out of.
     pub by_ref: bool,
     pub moved: bool,
+    /// Where the value was last moved (for the "moved here" note).
+    pub moved_at: Option<Span>,
     /// Loop nesting depth at the declaration (moves inside deeper loops are rejected).
     pub loop_depth: usize,
 }
@@ -111,7 +113,15 @@ impl Sema {
                 Some(Type::VOID) => return err("`void` is only allowed as a return type", *span),
                 Some(ty) => ty,
                 None if self.structs.contains_key(name) => Type::intern(Kind::Struct(name.clone())),
-                None => return err(format!("unknown type `{name}`"), *span),
+                None => {
+                    let mut names: Vec<&str> = SCALAR_TYPES.to_vec();
+                    names.extend(self.structs.keys().map(String::as_str));
+                    let e = crate::diagnostics::CompileError::new(format!("unknown type `{name}`"), *span);
+                    return Err(match crate::diagnostics::suggest(name, names) {
+                        Some(h) => e.with_help(h),
+                        None => e,
+                    });
+                }
             },
             TypeExpr::Tensor { elem, dims, span } => {
                 let elem_ty = self.resolve(elem, false)?;
@@ -229,7 +239,7 @@ impl Sema {
         if self.lookup(name).is_some() || self.consts.contains_key(name) {
             return err(format!("`{name}` is already declared"), span);
         }
-        let b = Binding { ty, mutable, by_ref, moved: false, loop_depth: self.loops.len() };
+        let b = Binding { ty, mutable, by_ref, moved: false, moved_at: None, loop_depth: self.loops.len() };
         self.scopes.last_mut().unwrap().insert(name.to_string(), b);
         Ok(())
     }
@@ -260,6 +270,25 @@ impl Sema {
 
     fn in_main(&self) -> bool {
         self.cur_fn.is_none()
+    }
+}
+
+const SCALAR_TYPES: &[&str] =
+    &["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f16", "bf16", "f32", "f64", "bool", "str", "int8"];
+
+impl Sema {
+    /// "did you mean" for an unknown variable name (visible bindings and constants).
+    pub(crate) fn suggest_var(&self, name: &str) -> Option<String> {
+        let mut names: Vec<&str> = self.scopes.iter().flat_map(|s| s.keys().map(String::as_str)).collect();
+        names.extend(self.consts.keys().map(String::as_str));
+        crate::diagnostics::suggest(name, names)
+    }
+
+    /// "did you mean" for an unknown function (user functions and builtins).
+    pub(crate) fn suggest_fn(&self, name: &str) -> Option<String> {
+        let mut names: Vec<String> = self.fns.keys().cloned().collect();
+        names.extend(call::builtin_names().map(String::from));
+        crate::diagnostics::suggest(name, names.iter().map(String::as_str))
     }
 }
 

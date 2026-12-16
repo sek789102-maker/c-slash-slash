@@ -1,19 +1,7 @@
 //! `c2c` — the C// (C-Slash-Slash) compiler command-line interface.
 
-mod ast;
-mod codegen;
-mod diagnostics;
-mod driver;
-mod ir;
-mod lexer;
-mod parser;
-mod runtime;
-mod sema;
-mod source;
-mod token;
-mod types;
-
-use driver::BuildOptions;
+use c2c::driver::{self, BuildOptions};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
@@ -24,6 +12,7 @@ USAGE:
     c2c build <file.c2> [-o <output>] [options]   Compile to a native executable
     c2c run   <file.c2> [options]                 Compile and run immediately
     c2c emit  <file.c2> [options]                 Print the generated C++20 (or CUDA) code
+    c2c fmt   [--check] <files or dirs...>        Format .c2 files in place (--check: only report)
 
 OPTIONS:
     -o <path>          Output executable (default: input name without extension)
@@ -86,6 +75,8 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    c2c::diagnostics::set_color(color);
     match args.first().map(String::as_str) {
         None | Some("-h") | Some("--help") | Some("help") => {
             print!("{USAGE}");
@@ -95,6 +86,7 @@ fn main() {
             println!("c2c {}", env!("CARGO_PKG_VERSION"));
             return;
         }
+        Some("fmt") => exit(cmd_fmt(&args[1..])),
         _ => {}
     }
     let cli = parse_args(&args).unwrap_or_else(|e| {
@@ -167,5 +159,62 @@ fn absolute(p: &Path) -> PathBuf {
         p.to_path_buf()
     } else {
         std::env::current_dir().map(|d| d.join(p)).unwrap_or_else(|_| p.to_path_buf())
+    }
+}
+
+/// `c2c fmt [--check] paths...`: formats files in place; directories are walked for `.c2`.
+fn cmd_fmt(args: &[String]) -> i32 {
+    let check = args.iter().any(|a| a == "--check");
+    let mut files = Vec::new();
+    for a in args.iter().filter(|a| *a != "--check") {
+        if a.starts_with('-') {
+            return report(&format!("error: unknown fmt option `{a}`"));
+        }
+        collect_c2(Path::new(a), &mut files);
+    }
+    if files.is_empty() {
+        return report("error: `c2c fmt` needs .c2 files or directories");
+    }
+    let mut unformatted = 0;
+    for file in &files {
+        let src = match std::fs::read_to_string(file) {
+            Ok(s) => s,
+            Err(e) => return report(&format!("error: cannot read `{}`: {e}", file.display())),
+        };
+        let out = match c2c::fmt::format_source(&src) {
+            Ok(o) => o,
+            Err(e) => {
+                let mut sources = c2c::source::SourceMap::default();
+                sources.add(file.display().to_string(), src);
+                return report(&e.render(&sources));
+            }
+        };
+        if out == src {
+            continue;
+        }
+        unformatted += 1;
+        if check {
+            println!("would reformat {}", file.display());
+        } else if let Err(e) = std::fs::write(file, out) {
+            return report(&format!("error: cannot write `{}`: {e}", file.display()));
+        } else {
+            println!("formatted {}", file.display());
+        }
+    }
+    i32::from(check && unformatted > 0)
+}
+
+fn collect_c2(path: &Path, out: &mut Vec<PathBuf>) {
+    if path.is_dir() {
+        let mut entries: Vec<_> = std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for e in entries {
+            let hidden = e.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.') || n == "target");
+            if !hidden {
+                collect_c2(&e, out);
+            }
+        }
+    } else if path.extension().is_some_and(|e| e == "c2") || !path.exists() {
+        out.push(path.to_path_buf());
     }
 }

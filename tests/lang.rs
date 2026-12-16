@@ -83,3 +83,18 @@ fn heap_tensors_are_freed_and_reused_in_loops() {
                let u = t * 2.0;\n    total += sum(u) as f64;\n}\nprint(total);";
     assert_eq!(ok(&run_source("leak.c2", src)), "4194304000.0\n");
 }
+
+#[test]
+fn errors_explain_and_suggest() {
+    let out = run_source("typo.c2", "let count = 3;\nprint(cout + 1);\n");
+    let err = stderr(&out);
+    assert!(err.contains("typo.c2:2:7: error: undeclared variable `cout`"), "{err}");
+    assert!(err.contains("|       ^~~~"), "{err}");
+    assert!(err.contains("help: did you mean `count`?"), "{err}");
+    let src = "fn mk() -> tensor<f32, [?]> { let t: tensor<f32, [?]> = zeros(2); return t; }\n\
+               let a = mk();\nlet b = a;\nprint(a[0]);";
+    let err = stderr(&run_source("moved_note.c2", src));
+    assert!(err.contains("note: `a` was moved here (") && err.contains("moved_note.c2:3:9)"), "{err}");
+    let err = stderr(&run_source("fn_typo.c2", "let x = sqr(2.0);"));
+    assert!(err.contains("help: did you mean `sqrt`?"), "{err}");
+}

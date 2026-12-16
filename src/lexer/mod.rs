@@ -1,7 +1,10 @@
 //! Lexer: turns C// source text into a vector of tokens.
 
+mod raw;
 #[cfg(test)]
 mod tests;
+
+pub use raw::{tokenize_raw, RawToken, Trivia};
 
 use crate::diagnostics::{err, Result};
 use crate::token::{Span, Token, TokenKind, KEYWORDS, SYMBOLS};

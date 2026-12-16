@@ -63,9 +63,9 @@ parallel for i in 0..n reduce(+: sum_par) {
 
 let flops = 2.0 * (n * n * n) as f64;
 print("[matmul 512x512 f32] 1 thread      :", round(t_seq * 1e5) / 100.0, "ms |",
-      round(flops / t_seq / 1e7) / 100.0, "GFLOP/s");
+    round(flops / t_seq / 1e7) / 100.0, "GFLOP/s");
 print("[matmul 512x512 f32] parallel+simd :", round(t_par * 1e5) / 100.0, "ms |",
-      round(flops / t_par / 1e7) / 100.0, "GFLOP/s | speedup", round(t_seq / t_par * 10.0) / 10.0, "x");
+    round(flops / t_par / 1e7) / 100.0, "GFLOP/s | speedup", round(t_seq / t_par * 10.0) / 10.0, "x");
 print("matmul checksum:", sum_par, "| match:", sum_seq == sum_par);
 
 // ---------------------------------------------------------------------------
@@ -99,7 +99,7 @@ let t_dot = now() - t3;
 
 print("[dot 4M f32]         1 thread      :", round(t_dot_seq * 1e5) / 100.0, "ms");
 print("[dot 4M f32]         parallel+simd :", round(t_dot * 1e5) / 100.0, "ms | speedup",
-      round(t_dot_seq / t_dot * 10.0) / 10.0, "x");
+    round(t_dot_seq / t_dot * 10.0) / 10.0, "x");
 print("dot result:", dot, "| match:", dot == dot_seq);
 
 // y = relu(2x + y), one fused pass: reads x and y, writes y.
@@ -117,7 +117,7 @@ parallel for i in 0..m reduce(+: relu_sum) {
 }
 let gbytes = (m * 12) as f64 / 1e9;
 print("[saxpy+relu 4M f32]  parallel+simd :", round(t_relu * 1e5) / 100.0, "ms |",
-      round(gbytes / t_relu * 100.0) / 100.0, "GB/s");
+    round(gbytes / t_relu * 100.0) / 100.0, "GB/s");
 print("relu checksum:", relu_sum);
 
 // ---------------------------------------------------------------------------
@@ -135,5 +135,5 @@ parallel for i in 0..n reduce(+: sum_gemm) {
     for j in 0..n { sum_gemm += c_gemm[i, j] as f64; }
 }
 print("[matmul 512x512 f32] built-in @    :", round(t_gemm * 1e5) / 100.0, "ms |",
-      round(flops / t_gemm / 1e7) / 100.0, "GFLOP/s | match:", sum_gemm == sum_par);
+    round(flops / t_gemm / 1e7) / 100.0, "GFLOP/s | match:", sum_gemm == sum_par);
 print("=== done ===");
