@@ -27,8 +27,6 @@ jobs:
         run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
       - name: Build APK
         run: scripts/build_android.sh
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
       - uses: actions/upload-artifact@v4
         with:
           name: c2-playground-apk

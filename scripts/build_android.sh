@@ -8,7 +8,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-NDK="${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME to the Android NDK}"
+NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"  # the latter is set on GitHub runners
+[ -d "$NDK" ] || { echo "set ANDROID_NDK_HOME to the Android NDK"; exit 1; }
 API=26
 BIN=$(echo "$NDK"/toolchains/llvm/prebuilt/*/bin)
 export CARGO_PROFILE_RELEASE_STRIP=true
