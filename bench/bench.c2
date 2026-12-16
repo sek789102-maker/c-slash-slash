@@ -1,0 +1,106 @@
+// bench/bench.c2 — the C// side of the cross-language benchmark (see bench/README.md).
+// Every workload is the same algorithm, size, data and checksum as bench.cpp,
+// bench.rs and bench.py. Output: `RESULT <workload> <milliseconds> <checksum>`.
+
+const N = 512;            // matrices N x N, f32
+const V = 1000000;        // saxpy vector length
+const REPS = 10;
+const ROWS = 1024;        // softmax rows x COLS
+const COLS = 1024;
+
+fn fib(n: i64) -> i64 {
+    if n < 2 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn matrix(seed: i64, m: i64) -> tensor<f32, [?, ?]> {
+    var t: tensor<f32, [?, ?]> = zeros(N, N);
+    for i in 0..N {
+        for j in 0..N { t[i, j] = ((i * N + j + seed) % m) as f32 * 0.1 - 0.5; }
+    }
+    return t;
+}
+
+fn checksum(c: &tensor<f32, [?, ?]>) -> f64 {
+    var s: f64 = 0.0;
+    for i in 0..N {
+        for j in 0..N { s += c[i, j] as f64; }
+    }
+    return s;
+}
+
+// 1. fib(32): recursive calls, integer arithmetic.
+var t = now();
+let f = fib(32);
+print("RESULT fib", (now() - t) * 1000.0, f);
+
+// 2. saxpy + relu over 1M floats, 10 passes (single thread).
+var x: tensor<f32, [?]> = zeros(V);
+var y: tensor<f32, [?]> = zeros(V);
+for i in 0..V { x[i] = (i % 17) as f32 * 0.25 - 2.0; }
+t = now();
+for r in 0..REPS {
+    for i in 0..V { y[i] = max(0.5 * y[i] + 1.5 * x[i], 0.0); }
+}
+let t_saxpy = now() - t;
+var sy: f64 = 0.0;
+for i in 0..V { sy += y[i] as f64; }
+print("RESULT saxpy_relu", t_saxpy * 1000.0, sy);
+
+// 3. matmul i-k-j loop, single thread.
+let a = matrix(0, 13);
+let b = matrix(5, 7);
+var c1: tensor<f32, [?, ?]> = zeros(N, N);
+t = now();
+for i in 0..N {
+    for k in 0..N {
+        let aik = a[i, k];
+        for j in 0..N { c1[i, j] += aik * b[k, j]; }
+    }
+}
+let t_mm1 = now() - t;
+print("RESULT matmul_1t", t_mm1 * 1000.0, checksum(c1));
+
+// 4. the same loop with rows split across all cores.
+var c2: tensor<f32, [?, ?]> = zeros(N, N);
+t = now();
+parallel for i in 0..N {
+    for k in 0..N {
+        let aik = a[i, k];
+        for j in 0..N { c2[i, j] += aik * b[k, j]; }
+    }
+}
+let t_mmp = now() - t;
+print("RESULT matmul_mt", t_mmp * 1000.0, checksum(c2));
+
+// 5. the language's best tool: built-in `@` (packed GEMM micro-kernel, all cores).
+var c3 = a @ b;
+t = now();
+c3 = a @ b;
+let t_gemm = now() - t;
+print("RESULT matmul_best", t_gemm * 1000.0, checksum(c3));
+
+// 6. row softmax (max, exp, normalize), single thread.
+var s: tensor<f32, [?, ?]> = zeros(ROWS, COLS);
+for i in 0..ROWS {
+    for j in 0..COLS { s[i, j] = ((i * 31 + j * 17) % 101) as f32 * 0.05 - 2.5; }
+}
+t = now();
+for i in 0..ROWS {
+    var m: f32 = s[i, 0];
+    for j in 0..COLS { m = max(m, s[i, j]); }
+    var z: f32 = 0.0;
+    for j in 0..COLS {
+        let e = exp(s[i, j] - m);
+        s[i, j] = e;
+        z += e;
+    }
+    let inv = 1.0 / z;
+    for j in 0..COLS { s[i, j] = s[i, j] * inv; }
+}
+let t_soft = now() - t;
+var ss: f64 = 0.0;
+for i in 0..ROWS {
+    for j in 0..COLS { ss += s[i, j] as f64 * (j % 10) as f64; }
+}
+print("RESULT softmax", t_soft * 1000.0, ss);

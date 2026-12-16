@@ -96,3 +96,11 @@ fn new_project_runs_and_missing_deps_are_explained() {
     let out = c2c_in(&hello, &["run"]);
     assert!(stderr(&out).contains("dependency `foo`: no c2.toml"), "{}", stderr(&out));
 }
+
+#[test]
+fn cross_language_benchmark_program_compiles() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let out = c2c(&["emit", &format!("{root}/bench/bench.c2")]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(c2c(&["fmt", "--check", &format!("{root}/bench")]).status.code(), Some(0));
+}
