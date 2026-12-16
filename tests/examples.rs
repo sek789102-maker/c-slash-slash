@@ -69,7 +69,9 @@ fn fusion_plan_is_printed() {
 }
 
 /// The CUDA output is syntax-checked with clang's CUDA mode (no SDK needed), host and
-/// device side. Skipped when clang++ is not installed.
+/// device side. Skipped when clang++ is not installed, and on Windows, where clang++
+/// uses the MSVC STL (C// supports MinGW g++ there).
+#[cfg(not(windows))]
 #[test]
 fn cuda_emission_is_valid_cuda() {
     if std::process::Command::new("clang++").arg("--version").output().is_err() {
