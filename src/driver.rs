@@ -171,6 +171,40 @@ pub fn native_flag(cxx: &str) -> Option<&'static str> {
     flag
 }
 
+/// Extra flags for MinGW GCC (Windows): it cannot realign the Win64 stack for 32- and
+/// 64-byte vectors yet spills them with aligned moves (GCC bug 54412), which crashes
+/// AVX2 / AVX-512 code under `-march=native`. The assembler then encodes every aligned
+/// vector move as an unaligned one (binutils 2.38+). Probed once per compiler.
+pub fn mingw_flags(cxx: &str) -> Vec<&'static str> {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+    const FLAG: &str = "-Wa,-muse-unaligned-vector-move";
+    if let Some((_, on)) = CACHE.lock().map(|c| c.iter().find(|(c, _)| c == cxx).cloned()).ok().flatten() {
+        return if on { vec![FLAG] } else { vec![] };
+    }
+    let text = |args: &[&str]| {
+        Command::new(cxx).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+    };
+    let gnu_mingw = text(&["-dumpmachine"]).contains("mingw") && !text(&["--version"]).to_lowercase().contains("clang");
+    let on = gnu_mingw && {
+        let src = temp_path(Path::new("mingw-probe"), "cpp");
+        let obj = temp_path(Path::new("mingw-probe"), "o");
+        let ok = std::fs::write(&src, "int main() { return 0; }\n").is_ok()
+            && Command::new(cxx).args([FLAG, "-c", "-x", "c++"]).arg(&src).arg("-o").arg(&obj).output().is_ok_and(|o| o.status.success());
+        let _ = std::fs::remove_file(&src);
+        let _ = std::fs::remove_file(&obj);
+        ok
+    };
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.push((cxx.to_string(), on));
+    }
+    if on {
+        vec![FLAG]
+    } else {
+        vec![]
+    }
+}
+
 /// Flags for the host C++ compiler (`-march=native` style tuning is added separately,
 /// see [`native_flag`]).
 pub fn cxx_flags(debug: bool) -> Vec<&'static str> {
@@ -239,6 +273,7 @@ pub fn build_file(input: &Path, output: &Path, opts: &BuildOptions) -> Result<&'
         if !opts.portable {
             cmd.args(native_flag(&cxx));
         }
+        cmd.args(mingw_flags(&cxx));
         if backend == "OpenMP" {
             cmd.arg("-fopenmp");
         }
