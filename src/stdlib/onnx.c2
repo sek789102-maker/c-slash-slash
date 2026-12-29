@@ -1,0 +1,398 @@
+// std/onnx.c2 — writes ONNX models (opset 17), the format ONNX Runtime, TensorRT,
+// OpenVINO and the phone NPU runtimes (NNAPI, Qualcomm QNN, Core ML) load.
+//
+// A graph is built value by value: `onnx_input` declares an input, `onnx_matrix` and
+// friends add constant weights, `onnx_op2(g, "MatMul", x, w)` adds a node; each returns
+// the id of the value it makes. Attributes set with `onnx_attr_*` go on the next node
+// made, so make a node's inputs first (`let s = onnx_op2(...); onnx_attr_int(...);
+// onnx_op1(g, "Softmax", s)`), not inside the call that takes the attributes.
+// `onnx_save` writes the file. Values are named `v<id>`; inputs and outputs keep the
+// names given.
+//
+//     var g = onnx_new();
+//     let x = onnx_input(g, "x", ONNX_FLOAT, dims);           // dims: -1 = any size
+//     let y = onnx_op1(g, "Relu", onnx_linear(g, x, w));
+//     onnx_output(g, "y", y, ONNX_FLOAT, dims_y);
+//     onnx_save(g, "/tmp/model.onnx");
+
+import "std/binary.c2";
+
+/// ONNX element types.
+const ONNX_FLOAT: i64 = 1;
+const ONNX_INT8: i64 = 3;
+const ONNX_INT64: i64 = 7;
+const ONNX_BOOL: i64 = 9;
+
+/// A graph being built: its encoded fields, the attributes of the next node, the next
+/// value id.
+struct Onnx {
+    graph: Buf,
+    attrs: Buf,
+    next: i64,
+}
+
+/// Appends a protobuf varint.
+fn pb_varint(b: &mut Buf, v: u64) {
+    var x = v;
+    while x >= 128 {
+        buf_byte(b, ((x & 127) | 128) as u8);
+        x = x >> 7;
+    }
+    buf_byte(b, x as u8);
+}
+
+/// Appends a field key.
+fn pb_key(b: &mut Buf, field: i64, wire: i64) {
+    pb_varint(b, ((field << 3) | wire) as u64);
+}
+
+/// Appends an integer field.
+fn pb_int(b: &mut Buf, field: i64, v: i64) {
+    pb_key(b, field, 0);
+    pb_varint(b, v as u64);
+}
+
+/// Appends a bytes field.
+fn pb_bytes(b: &mut Buf, field: i64, t: &tensor<u8, [?]>) {
+    pb_key(b, field, 2);
+    pb_varint(b, shape(t, 0) as u64);
+    buf_add(b, t);
+}
+
+/// Appends a string field.
+fn pb_str(b: &mut Buf, field: i64, s: str) {
+    pb_bytes(b, field, bytes(s));
+}
+
+/// Appends an embedded message.
+fn pb_msg(b: &mut Buf, field: i64, m: &Buf) {
+    pb_key(b, field, 2);
+    pb_varint(b, m.len as u64);
+    if m.len > 0 {
+        buf_add(b, m.data[0..m.len]);
+    }
+}
+
+/// Appends the name of value `id` (`v<id>`) as a string field.
+fn pb_value(b: &mut Buf, field: i64, id: i64) {
+    var n = buf_new();
+    buf_byte(n, 118);
+    buf_int(n, id);
+    pb_msg(b, field, n);
+}
+
+/// An empty graph.
+fn onnx_new() -> Onnx {
+    return Onnx { graph: buf_new(), attrs: buf_new(), next: 0 };
+}
+
+/// A new value id.
+fn onnx_value(g: &mut Onnx) -> i64 {
+    g.next += 1;
+    return g.next - 1;
+}
+
+/// Integer attribute `name` of the next node.
+fn onnx_attr_int(g: &mut Onnx, name: str, v: i64) {
+    var a = buf_new();
+    pb_str(a, 1, name);
+    pb_int(a, 3, v);
+    pb_int(a, 20, 2);
+    pb_msg(g.attrs, 5, a);
+}
+
+/// Float attribute `name` of the next node.
+fn onnx_attr_float(g: &mut Onnx, name: str, v: f32) {
+    var a = buf_new();
+    pb_str(a, 1, name);
+    pb_key(a, 2, 5);
+    buf_f32(a, v);
+    pb_int(a, 20, 1);
+    pb_msg(g.attrs, 5, a);
+}
+
+/// Integer-list attribute `name` of the next node.
+fn onnx_attr_ints(g: &mut Onnx, name: str, v: &tensor<i64, [?]>) {
+    var a = buf_new();
+    pb_str(a, 1, name);
+    for i in 0..shape(v, 0) {
+        pb_int(a, 8, v[i]);
+    }
+    pb_int(a, 20, 7);
+    pb_msg(g.attrs, 5, a);
+}
+
+/// Node `op` on values `ins` (`-1`: an omitted optional input); returns its output.
+fn onnx_op(g: &mut Onnx, op: str, ins: &tensor<i64, [?]>) -> i64 {
+    let out = onnx_value(g);
+    var n = buf_new();
+    for i in 0..shape(ins, 0) {
+        if ins[i] < 0 {
+            pb_bytes(n, 1, bytes(""));
+        } else {
+            pb_value(n, 1, ins[i]);
+        }
+    }
+    pb_value(n, 2, out);
+    pb_str(n, 4, op);
+    if g.attrs.len > 0 {
+        buf_add(n, g.attrs.data[0..g.attrs.len]);
+        g.attrs.len = 0;
+    }
+    pb_msg(g.graph, 1, n);
+    return out;
+}
+
+/// Node `op` on one value.
+fn onnx_op1(g: &mut Onnx, op: str, a: i64) -> i64 {
+    let ins: tensor<i64, [1]> = [a];
+    return onnx_op(g, op, ins);
+}
+
+/// Node `op` on two values.
+fn onnx_op2(g: &mut Onnx, op: str, a: i64, b: i64) -> i64 {
+    let ins: tensor<i64, [2]> = [a, b];
+    return onnx_op(g, op, ins);
+}
+
+/// Node `op` on three values.
+fn onnx_op3(g: &mut Onnx, op: str, a: i64, b: i64, c: i64) -> i64 {
+    let ins: tensor<i64, [3]> = [a, b, c];
+    return onnx_op(g, op, ins);
+}
+
+/// A tensor type (TypeProto) of element type `elem` and sizes `dims`; a negative size
+/// is named `<name>_<axis>`.
+fn onnx_type(name: str, elem: i64, dims: &tensor<i64, [?]>) -> Buf {
+    var tt = buf_new();
+    pb_int(tt, 1, elem);
+    var sh = buf_new();
+    for k in 0..shape(dims, 0) {
+        var d = buf_new();
+        if dims[k] >= 0 {
+            pb_int(d, 1, dims[k]);
+        } else {
+            var p = buf_new();
+            buf_str(p, name);
+            buf_byte(p, 95);
+            buf_int(p, k);
+            pb_msg(d, 2, p);
+        }
+        pb_msg(sh, 1, d);
+    }
+    pb_msg(tt, 2, sh);
+    var t = buf_new();
+    pb_msg(t, 1, tt);
+    return t;
+}
+
+/// Declares input `name` of element type `elem` and sizes `dims` (-1: any).
+fn onnx_input(g: &mut Onnx, name: str, elem: i64, dims: &tensor<i64, [?]>) -> i64 {
+    var vi = buf_new();
+    pb_str(vi, 1, name);
+    pb_msg(vi, 2, onnx_type(name, elem, dims));
+    pb_msg(g.graph, 11, vi);
+    let out = onnx_value(g);
+    var n = buf_new();
+    pb_str(n, 1, name);
+    pb_value(n, 2, out);
+    pb_str(n, 4, "Identity");
+    pb_msg(g.graph, 1, n);
+    return out;
+}
+
+/// Declares value `v` the output `name` of element type `elem` and sizes `dims` (-1:
+/// any).
+fn onnx_output(g: &mut Onnx, name: str, v: i64, elem: i64, dims: &tensor<i64, [?]>) {
+    var n = buf_new();
+    pb_value(n, 1, v);
+    pb_str(n, 2, name);
+    pb_str(n, 4, "Identity");
+    pb_msg(g.graph, 1, n);
+    var vi = buf_new();
+    pb_str(vi, 1, name);
+    pb_msg(vi, 2, onnx_type(name, elem, dims));
+    pb_msg(g.graph, 12, vi);
+}
+
+/// Adds a constant (initializer) with sizes `dims`, element type `elem` and
+/// little-endian contents `raw`.
+fn onnx_const(g: &mut Onnx, elem: i64, dims: &tensor<i64, [?]>, raw: &Buf) -> i64 {
+    let id = onnx_value(g);
+    var t = buf_new();
+    for k in 0..shape(dims, 0) {
+        pb_int(t, 1, dims[k]);
+    }
+    pb_int(t, 2, elem);
+    pb_value(t, 8, id);
+    pb_msg(t, 9, raw);
+    pb_msg(g.graph, 5, t);
+    return id;
+}
+
+/// A float constant: the elements of `data` with sizes `dims`.
+fn onnx_floats(g: &mut Onnx, data: &tensor<f32, [?]>, dims: &tensor<i64, [?]>) -> i64 {
+    var raw = buf_new();
+    let n = shape(data, 0);
+    buf_reserve(raw, 4 * n);
+    for i in 0..n {
+        buf_f32(raw, data[i]);
+    }
+    return onnx_const(g, ONNX_FLOAT, dims, raw);
+}
+
+/// A float matrix constant.
+fn onnx_matrix(g: &mut Onnx, w: &tensor<f32, [?, ?]>) -> i64 {
+    let dims: tensor<i64, [2]> = [shape(w, 0), shape(w, 1)];
+    return onnx_floats(g, reshape(clone(w), shape(w, 0) * shape(w, 1)), dims);
+}
+
+/// A float vector constant.
+fn onnx_vector(g: &mut Onnx, v: &tensor<f32, [?]>) -> i64 {
+    let dims: tensor<i64, [1]> = [shape(v, 0)];
+    return onnx_floats(g, v, dims);
+}
+
+/// A float scalar constant (rank 0).
+fn onnx_scalar(g: &mut Onnx, x: f32) -> i64 {
+    let one: tensor<f32, [1]> = [x];
+    var dims: tensor<i64, [?]> = zeros(0);
+    return onnx_floats(g, one, dims);
+}
+
+/// An int64 vector constant (shapes, axes, indices).
+fn onnx_ints(g: &mut Onnx, v: &tensor<i64, [?]>) -> i64 {
+    var raw = buf_new();
+    for i in 0..shape(v, 0) {
+        buf_u64(raw, v[i] as u64);
+    }
+    let dims: tensor<i64, [1]> = [shape(v, 0)];
+    return onnx_const(g, ONNX_INT64, dims, raw);
+}
+
+/// An int64 scalar constant (rank 0).
+fn onnx_int(g: &mut Onnx, x: i64) -> i64 {
+    var raw = buf_new();
+    buf_u64(raw, x as u64);
+    var dims: tensor<i64, [?]> = zeros(0);
+    return onnx_const(g, ONNX_INT64, dims, raw);
+}
+
+/// The matrix `w` stored as int8 with one scale per column (symmetric), dequantized by
+/// a `DequantizeLinear` node: a quarter of the size, and the form NPU runtimes take.
+fn onnx_qmatrix(g: &mut Onnx, w: &tensor<f32, [?, ?]>) -> i64 {
+    let rows = shape(w, 0);
+    let cols = shape(w, 1);
+    var scale: tensor<f32, [?]> = zeros(cols);
+    for j in 0..cols {
+        var top: f32 = 0.0;
+        for i in 0..rows {
+            top = max(top, abs(w[i, j]));
+        }
+        scale[j] = 1.0;
+        if top > 0.0 {
+            scale[j] = top / 127.0;
+        }
+    }
+    var raw = buf_new();
+    buf_reserve(raw, rows * cols);
+    for i in 0..rows {
+        for j in 0..cols {
+            let q = min(max(round(w[i, j] / scale[j]), -127.0), 127.0) as i64;
+            buf_byte(raw, (q & 255) as u8);
+        }
+    }
+    let dims: tensor<i64, [2]> = [rows, cols];
+    let q = onnx_const(g, ONNX_INT8, dims, raw);
+    var zp = buf_new();
+    for j in 0..cols {
+        buf_byte(zp, 0);
+    }
+    let zdims: tensor<i64, [1]> = [cols];
+    let z = onnx_const(g, ONNX_INT8, zdims, zp);
+    let s = onnx_vector(g, scale);
+    onnx_attr_int(g, "axis", 1);
+    return onnx_op3(g, "DequantizeLinear", q, s, z);
+}
+
+/// `x @ w` (`w` stored as int8 if `q8`).
+fn onnx_linear(g: &mut Onnx, x: i64, w: &tensor<f32, [?, ?]>, q8: bool) -> i64 {
+    if q8 {
+        return onnx_op2(g, "MatMul", x, onnx_qmatrix(g, w));
+    }
+    return onnx_op2(g, "MatMul", x, onnx_matrix(g, w));
+}
+
+/// `x` with sizes `dims` (0: keep that size, -1: inferred).
+fn onnx_reshape(g: &mut Onnx, x: i64, dims: &tensor<i64, [?]>) -> i64 {
+    return onnx_op2(g, "Reshape", x, onnx_ints(g, dims));
+}
+
+/// `x` with its axes permuted.
+fn onnx_transpose(g: &mut Onnx, x: i64, perm: &tensor<i64, [?]>) -> i64 {
+    onnx_attr_ints(g, "perm", perm);
+    return onnx_op1(g, "Transpose", x);
+}
+
+/// `x[.., start..end, ..]` along `axis`.
+fn onnx_slice(g: &mut Onnx, x: i64, start: i64, end: i64, axis: i64) -> i64 {
+    let s: tensor<i64, [1]> = [start];
+    let e: tensor<i64, [1]> = [end];
+    let a: tensor<i64, [1]> = [axis];
+    let ins: tensor<i64, [4]> = [x, onnx_ints(g, s), onnx_ints(g, e), onnx_ints(g, a)];
+    return onnx_op(g, "Slice", ins);
+}
+
+/// `x` with a new axis of size 1 at `axis`.
+fn onnx_unsqueeze(g: &mut Onnx, x: i64, axis: i64) -> i64 {
+    let a: tensor<i64, [1]> = [axis];
+    return onnx_op2(g, "Unsqueeze", x, onnx_ints(g, a));
+}
+
+/// Softmax along `axis`.
+fn onnx_softmax(g: &mut Onnx, x: i64, axis: i64) -> i64 {
+    onnx_attr_int(g, "axis", axis);
+    return onnx_op1(g, "Softmax", x);
+}
+
+/// RMSNorm over the last axis with gain `gain` (as std/layers.c2 `rms_norm`).
+fn onnx_rms_norm(g: &mut Onnx, x: i64, gain: &tensor<f32, [?]>, eps: f32) -> i64 {
+    let sq = onnx_op2(g, "Mul", x, x);
+    let last: tensor<i64, [1]> = [-1];
+    onnx_attr_ints(g, "axes", last);
+    onnx_attr_int(g, "keepdims", 1);
+    let ms = onnx_op1(g, "ReduceMean", sq);
+    let r = onnx_op1(g, "Sqrt", onnx_op2(g, "Add", ms, onnx_scalar(g, eps)));
+    return onnx_op2(g, "Mul", onnx_op2(g, "Div", x, r), onnx_vector(g, gain));
+}
+
+/// `x * sigmoid(x)`.
+fn onnx_silu(g: &mut Onnx, x: i64) -> i64 {
+    return onnx_op2(g, "Mul", x, onnx_op1(g, "Sigmoid", x));
+}
+
+/// SwiGLU feed-forward `(silu(x @ w1) * (x @ w3)) @ w2`.
+fn onnx_swiglu(g: &mut Onnx, x: i64, w1: &tensor<f32, [?, ?]>, w3: &tensor<f32, [?, ?]>, w2: &tensor<f32, [?, ?]>, q8: bool) -> i64 {
+    let a = onnx_silu(g, onnx_linear(g, x, w1, q8));
+    return onnx_linear(g, onnx_op2(g, "Mul", a, onnx_linear(g, x, w3, q8)), w2, q8);
+}
+
+/// The model file.
+fn onnx_bytes(g: &Onnx) -> tensor<u8, [?]> {
+    var graph = buf_new();
+    buf_add(graph, g.graph.data[0..g.graph.len]);
+    pb_str(graph, 2, "c2");
+    var opset = buf_new();
+    pb_int(opset, 2, 17);
+    var m = buf_new();
+    pb_int(m, 1, 8);
+    pb_str(m, 2, "c2c");
+    pb_msg(m, 7, graph);
+    pb_msg(m, 8, opset);
+    return buf_bytes(m);
+}
+
+/// Writes the model to `path`; false on failure.
+fn onnx_save(g: &Onnx, path: str) -> bool {
+    return write_file(path, onnx_bytes(g));
+}

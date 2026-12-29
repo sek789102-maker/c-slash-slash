@@ -8,6 +8,7 @@
 | [training.md](training.md) | Training models: optimizers, schedules, clipping, accumulation, bf16 / FP8, checkpoints, LoRA / QLoRA, distillation, DPO, GRPO |
 | [models.md](models.md) | Model building blocks: einsum, attention, RoPE, RMSNorm, SwiGLU, convolution, embeddings, MoE, Mamba, diffusion, GNNs |
 | [gpu.md](gpu.md) | GPU kernels on NVIDIA (CUDA), AMD (HIP), any vendor (Vulkan) and Apple (Metal); `std/gpu` model operations |
+| [onnx.md](onnx.md) | ONNX export (`std/onnx`, `std/onnx_llm`): any graph or a whole LLM, int8 weights, phone / laptop NPUs through ONNX Runtime |
 | [python.md](python.md) | `@export fn` and `c2c build --python` / `--lib`: call C// from Python (numpy) and C |
 | [performance.md](performance.md) | Speed and scale: whole-block fusion, memory planning, self-tuning, multi-process / multi-node training |
 | [inference.md](inference.md) | Running LLMs: GGUF / safetensors, BPE tokenizers, KV cache, int8 / int4 / 1.58-bit, speculative decoding, continuous batching, JSON mode, the OpenAI-compatible server |

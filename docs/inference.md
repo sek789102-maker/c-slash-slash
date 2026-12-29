@@ -196,6 +196,9 @@ on the phone. Official OpenAI client libraries work with `base_url` set to
 - The server is driven over real sockets by `tests/server.rs`, compiled and
   interpreted, with byte-identical answers.
 
+A model can also leave C//: `llm_to_onnx` (std/onnx_llm.c2) writes it as an ONNX file
+for ONNX Runtime, TensorRT or a phone NPU ([onnx.md](onnx.md)).
+
 Not yet: SentencePiece tokenizers (so Llama 3-style GGUF files load, Llama 2 and
 Mistral files do not), architectures other than Llama (Qwen, Gemma, Phi), matrix
 products directly on quantized weights inside `llm_step`, and tests against downloaded

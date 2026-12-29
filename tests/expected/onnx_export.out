@@ -1,0 +1,4 @@
+model: 24736 weights
+next token after each prompt token: 75 35 7 88 7 23 18
+f32 file: 106240 bytes, saved true
+int8 file: 46065 bytes, saved true

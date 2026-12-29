@@ -43,6 +43,8 @@ pub const MODULES: &[(&str, &str)] = &[
     ("dist", include_str!("dist.c2")),
     ("gpu", include_str!("gpu.c2")),
     ("data", include_str!("data.c2")),
+    ("onnx", include_str!("onnx.c2")),
+    ("onnx_llm", include_str!("onnx_llm.c2")),
 ];
 
 /// Source of module `name` (without `std/` and `.c2`).

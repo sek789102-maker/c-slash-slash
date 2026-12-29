@@ -116,6 +116,13 @@
   views without copies, `&mut` tensors changed in place), runtime errors become
   `RuntimeError` with the `.c2` line. `--lib` builds only the library and header.
 - `--profile`: see Speed.
+- ONNX export: `std/onnx` writes ONNX models (opset 17) value by value: inputs, f32 or
+  int8 constants, any operator with attributes, common layers. `std/onnx_llm`
+  (`llm_to_onnx`) exports a whole Llama-architecture model (GQA, RoPE, RMSNorm, SwiGLU)
+  from token ids to logits, optionally with int8 weights; ONNX Runtime reproduces C//'s
+  logits (tests/onnx.rs). Phone and laptop NPUs (Qualcomm QNN, Core ML, NNAPI,
+  OpenVINO) run the file through ONNX Runtime's execution providers (docs/onnx.md;
+  not run on NPU hardware here).
 
 ### Language and runtime
 - Fixed: CUDA kernels calling `relu`, `gelu`, `sigmoid`, `min`, `max`, `abs`, `step` or

@@ -35,6 +35,7 @@ pub const EXAMPLES: &[(&str, &str)] = &[
     ("llm_server.c2", include_str!("../examples/llm_server.c2")),
     ("data_parallel.c2", include_str!("../examples/data_parallel.c2")),
     ("python_ext.c2", include_str!("../examples/python_ext.c2")),
+    ("onnx_export.c2", include_str!("../examples/onnx_export.c2")),
 ];
 
 /// Files the examples import (`import "lib/geometry.c2";`).

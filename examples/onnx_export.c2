@@ -1,0 +1,44 @@
+// Exports a Llama-architecture model to ONNX, as f32 and with int8 weights, for ONNX
+// Runtime, TensorRT, OpenVINO or a phone NPU (NNAPI, Qualcomm QNN, Core ML):
+//
+//     c2c run examples/onnx_export.c2 -- model.onnx model_q8.onnx logits.f32
+//
+// `logits.f32` holds C//'s own logits for the prompt, to compare with the runtime's
+// (tests/onnx.rs does, with onnxruntime). A model loaded from GGUF (`llm_from_gguf`)
+// exports the same way.
+import "std/onnx_llm.c2";
+import "std/random.c2";
+import "std/stats.c2";
+
+var r = rng_new(7);
+let m = llm_random(r, 96, 32, 2, 4, 2, 64);
+let ids: tensor<i64, [7]> = [1, 5, 9, 2, 33, 7, 80];
+let logits = llm_logits(m, ids);
+var next: tensor<i64, [?]> = zeros(7);
+for i in 0..7 {
+    next[i] = argmax(logits[i, ..]);
+}
+print("model:", llm_params(m), "weights");
+print("next token after each prompt token:", next[0], next[1], next[2], next[3], next[4], next[5], next[6]);
+
+var path = "/tmp/c2_llm.onnx";
+var path_q8 = "/tmp/c2_llm_q8.onnx";
+if arg_count() >= 2 {
+    path = arg(0);
+    path_q8 = arg(1);
+}
+var g = onnx_new();
+llm_to_onnx(g, m, false);
+var q = onnx_new();
+llm_to_onnx(q, m, true);
+print("f32 file:", shape(onnx_bytes(g), 0), "bytes, saved", onnx_save(g, path));
+print("int8 file:", shape(onnx_bytes(q), 0), "bytes, saved", onnx_save(q, path_q8));
+if arg_count() >= 3 {
+    var raw = buf_new();
+    for i in 0..7 {
+        for j in 0..96 {
+            buf_f32(raw, logits[i, j]);
+        }
+    }
+    print("logits saved", write_file(arg(2), buf_bytes(raw)));
+}

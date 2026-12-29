@@ -1,0 +1,93 @@
+// std/onnx_llm.c2 — exports a std/llm.c2 model as an ONNX graph.
+//
+// The graph takes `ids` (int64, `[t]`) and gives `logits` (`[t, vocab]`), as
+// `llm_logits` does: the whole sequence each run, no key / value cache. With `q8` the
+// matrices are stored as int8 with a scale per column (`DequantizeLinear`), the
+// quantized form phone NPU runtimes accept; the embedding table and norms stay f32.
+
+import "std/onnx.c2";
+import "std/llm.c2";
+
+/// Rotary embedding of `x` `[t, heads, d]` with tables `cos`, `sin` `[t, 1, d/2, 1]`
+/// (adjacent pairs, as std/layers.c2 `rope`).
+fn onnx_rope(g: &mut Onnx, x: i64, heads: i64, d: i64, cos: i64, sin: i64) -> i64 {
+    let pairs: tensor<i64, [4]> = [0, heads, d / 2, 2];
+    let x4 = onnx_reshape(g, x, pairs);
+    let a = onnx_slice(g, x4, 0, 1, 3);
+    let b = onnx_slice(g, x4, 1, 2, 3);
+    let ra = onnx_op2(g, "Sub", onnx_op2(g, "Mul", a, cos), onnx_op2(g, "Mul", b, sin));
+    let rb = onnx_op2(g, "Add", onnx_op2(g, "Mul", b, cos), onnx_op2(g, "Mul", a, sin));
+    onnx_attr_int(g, "axis", 3);
+    let r = onnx_op2(g, "Concat", ra, rb);
+    let back: tensor<i64, [3]> = [0, heads, d];
+    return onnx_reshape(g, r, back);
+}
+
+/// `x` `[kv_heads, a, b]` with every head repeated `group` times in a row:
+/// `[kv_heads * group, a, b]` (grouped-query attention).
+fn onnx_repeat_heads(g: &mut Onnx, x: i64, heads: i64, group: i64) -> i64 {
+    if group == 1 {
+        return x;
+    }
+    let times: tensor<i64, [4]> = [1, group, 1, 1];
+    let wide = onnx_op2(g, "Expand", onnx_unsqueeze(g, x, 1), onnx_ints(g, times));
+    // `[heads, a, b]` from the runtime sizes (Reshape's 0 would copy the wrong axes).
+    let shape4 = onnx_op1(g, "Shape", wide);
+    let tail = onnx_slice(g, shape4, 2, 4, 0);
+    let lead: tensor<i64, [1]> = [heads];
+    let first = onnx_ints(g, lead);
+    onnx_attr_int(g, "axis", 0);
+    let dims = onnx_op2(g, "Concat", first, tail);
+    return onnx_op2(g, "Reshape", wide, dims);
+}
+
+/// Adds the graph of model `m` to `g`: input `ids`, output `logits`.
+fn llm_to_onnx(g: &mut Onnx, m: &Llm, q8: bool) {
+    let hd = m.head_dim;
+    let any: tensor<i64, [1]> = [-1];
+    let ids = onnx_input(g, "ids", ONNX_INT64, any);
+    // Positions 0..t, the causal mask and the rotary tables.
+    let zero: tensor<i64, [1]> = [0];
+    let t = onnx_op2(g, "Squeeze", onnx_op1(g, "Shape", ids), onnx_ints(g, zero));
+    let pos = onnx_op3(g, "Range", onnx_int(g, 0), t, onnx_int(g, 1));
+    let rows = onnx_unsqueeze(g, pos, 1);
+    let future = onnx_op2(g, "Greater", onnx_unsqueeze(g, pos, 0), rows);
+    let mask = onnx_op3(g, "Where", future, onnx_scalar(g, -1.0e30), onnx_scalar(g, 0.0));
+    var inv: tensor<f32, [?]> = zeros(hd / 2);
+    for j in 0..hd / 2 {
+        inv[j] = exp(-((2 * j) as f64) / hd as f64 * log(m.rope_base)) as f32;
+    }
+    onnx_attr_int(g, "to", ONNX_FLOAT);
+    let rows_f = onnx_op1(g, "Cast", rows);
+    let angle = onnx_op2(g, "Mul", rows_f, onnx_vector(g, inv));
+    let table: tensor<i64, [4]> = [0, 1, -1, 1];
+    let cos = onnx_reshape(g, onnx_op1(g, "Cos", angle), table);
+    let sin = onnx_reshape(g, onnx_op1(g, "Sin", angle), table);
+    let scale = onnx_scalar(g, 1.0 / sqrt(hd as f32));
+    let group = m.heads / m.kv_heads;
+    let qkv: tensor<i64, [3]> = [1, 0, 2];
+    let kt: tensor<i64, [3]> = [1, 2, 0];
+    let merged: tensor<i64, [2]> = [0, m.heads * hd];
+    let q_heads: tensor<i64, [3]> = [0, m.heads, hd];
+    let kv_heads: tensor<i64, [3]> = [0, m.kv_heads, hd];
+    let emb = onnx_matrix(g, m.emb);
+    onnx_attr_int(g, "axis", 0);
+    var x = onnx_op2(g, "Gather", emb, ids);
+    for l in 0..m.layers {
+        let h = onnx_rms_norm(g, x, m.attn_norm[l, ..], m.eps);
+        let q = onnx_rope(g, onnx_reshape(g, onnx_linear(g, h, m.wq[l, .., ..], q8), q_heads), m.heads, hd, cos, sin);
+        let k = onnx_rope(g, onnx_reshape(g, onnx_linear(g, h, m.wk[l, .., ..], q8), kv_heads), m.kv_heads, hd, cos, sin);
+        let v = onnx_reshape(g, onnx_linear(g, h, m.wv[l, .., ..], q8), kv_heads);
+        let kh = onnx_repeat_heads(g, onnx_transpose(g, k, kt), m.heads, group);
+        let vh = onnx_repeat_heads(g, onnx_transpose(g, v, qkv), m.heads, group);
+        let scores = onnx_op2(g, "Add", onnx_op2(g, "Mul", onnx_op2(g, "MatMul", onnx_transpose(g, q, qkv), kh), scale), mask);
+        let a = onnx_op2(g, "MatMul", onnx_softmax(g, scores, -1), vh);
+        let flat = onnx_reshape(g, onnx_transpose(g, a, qkv), merged);
+        x = onnx_op2(g, "Add", x, onnx_linear(g, flat, m.wo[l, .., ..], q8));
+        let f = onnx_swiglu(g, onnx_rms_norm(g, x, m.ffn_norm[l, ..], m.eps), m.w1[l, .., ..], m.w3[l, .., ..], m.w2[l, .., ..], q8);
+        x = onnx_op2(g, "Add", x, f);
+    }
+    let logits = onnx_linear(g, onnx_rms_norm(g, x, m.norm, m.eps), m.out, q8);
+    let out: tensor<i64, [2]> = [-1, m.vocab];
+    onnx_output(g, "logits", logits, ONNX_FLOAT, out);
+}

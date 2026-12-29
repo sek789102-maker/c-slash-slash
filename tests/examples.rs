@@ -155,3 +155,8 @@ fn data_parallel_single_process() {
 fn python_ext_exports_run_as_a_program() {
     check("python_ext", &[]);
 }
+
+#[test]
+fn onnx_export_llm() {
+    check("onnx_export", &[]);
+}

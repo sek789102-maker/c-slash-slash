@@ -47,6 +47,8 @@ MODULES = [
     ("sparse", "Sparse CSR matrices: conversion, sparse x dense products, transpose, pruning, differentiable `spmm`."),
     ("gpu", "Tensor operations as GPU kernels (matmul, elementwise, RMSNorm, softmax, RoPE, embeddings) for every `--target`."),
     ("data", "Training data: token files (uint16 / uint32 `.bin`), shuffled next-token batches, sharding across ranks, parallel batch assembly."),
+    ("onnx", "ONNX model files (opset 17): inputs, constant weights (f32 or int8), any operator with attributes, common layers; for ONNX Runtime and phone NPUs."),
+    ("onnx_llm", "Exports a `std/llm` model (Llama architecture) as an ONNX graph from token ids to logits, optionally with int8 weights."),
     ("dist", "Multi-process / multi-node data parallelism over TCP: ring all-reduce, broadcast, barrier, sharding."),
 ]
 HEADER = """# Standard library

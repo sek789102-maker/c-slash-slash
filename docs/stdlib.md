@@ -784,6 +784,66 @@ Training data: token files (uint16 / uint32 `.bin`), shuffled next-token batches
 | `fn loader_seek(l: &mut Loader, epoch: i64, step: i64)` | Moves to `step` of `epoch` (for resuming from a checkpoint). |
 | `fn loader_next(l: &mut Loader, data: &Tokens) -> Batch` | The next batch for this rank; rows are copied in parallel. |
 
+## std/onnx
+
+ONNX model files (opset 17): inputs, constant weights (f32 or int8), any operator with attributes, common layers; for ONNX Runtime and phone NPUs.
+
+| Declaration | Description |
+|---|---|
+| `const ONNX_FLOAT: i64 = 1` | ONNX element types. |
+| `const ONNX_INT8: i64 = 3` | constant |
+| `const ONNX_INT64: i64 = 7` | constant |
+| `const ONNX_BOOL: i64 = 9` | constant |
+| `struct Onnx { ... }` | A graph being built: its encoded fields, the attributes of the next node, the next value id. |
+| `fn pb_varint(b: &mut Buf, v: u64)` | Appends a protobuf varint. |
+| `fn pb_key(b: &mut Buf, field: i64, wire: i64)` | Appends a field key. |
+| `fn pb_int(b: &mut Buf, field: i64, v: i64)` | Appends an integer field. |
+| `fn pb_bytes(b: &mut Buf, field: i64, t: &tensor<u8, [?]>)` | Appends a bytes field. |
+| `fn pb_str(b: &mut Buf, field: i64, s: str)` | Appends a string field. |
+| `fn pb_msg(b: &mut Buf, field: i64, m: &Buf)` | Appends an embedded message. |
+| `fn pb_value(b: &mut Buf, field: i64, id: i64)` | Appends the name of value `id` (`v<id>`) as a string field. |
+| `fn onnx_new() -> Onnx` | An empty graph. |
+| `fn onnx_value(g: &mut Onnx) -> i64` | A new value id. |
+| `fn onnx_attr_int(g: &mut Onnx, name: str, v: i64)` | Integer attribute `name` of the next node. |
+| `fn onnx_attr_float(g: &mut Onnx, name: str, v: f32)` | Float attribute `name` of the next node. |
+| `fn onnx_attr_ints(g: &mut Onnx, name: str, v: &tensor<i64, [?]>)` | Integer-list attribute `name` of the next node. |
+| `fn onnx_op(g: &mut Onnx, op: str, ins: &tensor<i64, [?]>) -> i64` | Node `op` on values `ins` (`-1`: an omitted optional input); returns its output. |
+| `fn onnx_op1(g: &mut Onnx, op: str, a: i64) -> i64` | Node `op` on one value. |
+| `fn onnx_op2(g: &mut Onnx, op: str, a: i64, b: i64) -> i64` | Node `op` on two values. |
+| `fn onnx_op3(g: &mut Onnx, op: str, a: i64, b: i64, c: i64) -> i64` | Node `op` on three values. |
+| `fn onnx_type(name: str, elem: i64, dims: &tensor<i64, [?]>) -> Buf` | A tensor type (TypeProto) of element type `elem` and sizes `dims`; a negative size is named `<name>_<axis>`. |
+| `fn onnx_input(g: &mut Onnx, name: str, elem: i64, dims: &tensor<i64, [?]>) -> i64` | Declares input `name` of element type `elem` and sizes `dims` (-1: any). |
+| `fn onnx_output(g: &mut Onnx, name: str, v: i64, elem: i64, dims: &tensor<i64, [?]>)` | Declares value `v` the output `name` of element type `elem` and sizes `dims` (-1: any). |
+| `fn onnx_const(g: &mut Onnx, elem: i64, dims: &tensor<i64, [?]>, raw: &Buf) -> i64` | Adds a constant (initializer) with sizes `dims`, element type `elem` and little-endian contents `raw`. |
+| `fn onnx_floats(g: &mut Onnx, data: &tensor<f32, [?]>, dims: &tensor<i64, [?]>) -> i64` | A float constant: the elements of `data` with sizes `dims`. |
+| `fn onnx_matrix(g: &mut Onnx, w: &tensor<f32, [?, ?]>) -> i64` | A float matrix constant. |
+| `fn onnx_vector(g: &mut Onnx, v: &tensor<f32, [?]>) -> i64` | A float vector constant. |
+| `fn onnx_scalar(g: &mut Onnx, x: f32) -> i64` | A float scalar constant (rank 0). |
+| `fn onnx_ints(g: &mut Onnx, v: &tensor<i64, [?]>) -> i64` | An int64 vector constant (shapes, axes, indices). |
+| `fn onnx_int(g: &mut Onnx, x: i64) -> i64` | An int64 scalar constant (rank 0). |
+| `fn onnx_qmatrix(g: &mut Onnx, w: &tensor<f32, [?, ?]>) -> i64` | The matrix `w` stored as int8 with one scale per column (symmetric), dequantized by a `DequantizeLinear` node: a quarter of the size, and the form NPU runtimes take. |
+| `fn onnx_linear(g: &mut Onnx, x: i64, w: &tensor<f32, [?, ?]>, q8: bool) -> i64` | `x @ w` (`w` stored as int8 if `q8`). |
+| `fn onnx_reshape(g: &mut Onnx, x: i64, dims: &tensor<i64, [?]>) -> i64` | `x` with sizes `dims` (0: keep that size, -1: inferred). |
+| `fn onnx_transpose(g: &mut Onnx, x: i64, perm: &tensor<i64, [?]>) -> i64` | `x` with its axes permuted. |
+| `fn onnx_slice(g: &mut Onnx, x: i64, start: i64, end: i64, axis: i64) -> i64` | `x[.., start..end, ..]` along `axis`. |
+| `fn onnx_unsqueeze(g: &mut Onnx, x: i64, axis: i64) -> i64` | `x` with a new axis of size 1 at `axis`. |
+| `fn onnx_softmax(g: &mut Onnx, x: i64, axis: i64) -> i64` | Softmax along `axis`. |
+| `fn onnx_rms_norm(g: &mut Onnx, x: i64, gain: &tensor<f32, [?]>, eps: f32) -> i64` | RMSNorm over the last axis with gain `gain` (as std/layers.c2 `rms_norm`). |
+| `fn onnx_silu(g: &mut Onnx, x: i64) -> i64` | `x * sigmoid(x)`. |
+| `fn onnx_swiglu(g: &mut Onnx, x: i64, w1: &tensor<f32, [?, ?]>, w3: &tensor<f32, [?, ?]>, w2: &tensor<f32, [?, ?]>, q8: bool) -> i64` | SwiGLU feed-forward `(silu(x @ w1) * (x @ w3)) @ w2`. |
+| `fn onnx_bytes(g: &Onnx) -> tensor<u8, [?]>` | The model file. |
+| `fn onnx_save(g: &Onnx, path: str) -> bool` | Writes the model to `path`; false on failure. |
+
+## std/onnx_llm
+
+Exports a `std/llm` model (Llama architecture) as an ONNX graph from token ids to logits, optionally with int8 weights.
+
+| Declaration | Description |
+|---|---|
+| `fn onnx_rope(g: &mut Onnx, x: i64, heads: i64, d: i64, cos: i64, sin: i64) -> i64` | Rotary embedding of `x` `[t, heads, d]` with tables `cos`, `sin` `[t, 1, d/2, 1]` (adjacent pairs, as std/layers.c2 `rope`). |
+| `fn onnx_repeat_heads(g: &mut Onnx, x: i64, heads: i64, group: i64) -> i64` | `x` `[kv_heads, a, b]` with every head repeated `group` times in a row: `[kv_heads * group, a, b]` (grouped-query attention). |
+| `fn llm_to_onnx(g: &mut Onnx, m: &Llm, q8: bool)` | Adds the graph of model `m` to `g`: input `ids`, output `logits`. |
+
 ## std/dist
 
 Multi-process / multi-node data parallelism over TCP: ring all-reduce, broadcast, barrier, sharding.

@@ -22,8 +22,10 @@ jobs:
           components: clippy
       - name: Toolchain versions
         run: clang++ --version && g++ --version
-      - name: numpy (for the Python bindings test)
-        run: sudo apt-get install -y python3-numpy
+      - name: numpy, onnx and onnxruntime (for the Python bindings and ONNX tests)
+        run: |
+          sudo apt-get install -y python3-numpy
+          python3 -m pip install --user --break-system-packages onnx onnxruntime
       - name: Build
         run: cargo build --verbose
       - name: Clippy
@@ -32,6 +34,7 @@ jobs:
         run: cargo test
         env:
           C2_REQUIRE_PYTHON: 1
+          C2_REQUIRE_ONNX: 1
       - name: Formatting of .c2 sources
         run: ./target/debug/c2c fmt --check examples src/stdlib tests/regression bench
       - name: File length rule (<= 400 lines)
