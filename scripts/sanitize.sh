@@ -21,6 +21,8 @@ export ASAN_OPTIONS=detect_leaks=0 TSAN_OPTIONS="halt_on_error=1"
 fail=0
 for f in examples/*.c2; do
     n=$(basename "$f" .c2)
+    # llm_server serves until stopped; tests/server.rs drives it.
+    [ "$n" = llm_server ] && continue
     "$C2C" emit --no-line "$f" > "$OUT/$n.cpp" || { fail=1; continue; }
     if ! $CXX -std=c++20 -O1 -g -fno-omit-frame-pointer $SAN -pthread -fopenmp-simd -ffp-contract=fast \
         "$OUT/$n.cpp" -o "$OUT/$n" 2> "$OUT/err"; then

@@ -55,7 +55,7 @@ pub fn spirv(program: &Program, sources: &SourceMap) -> Result<Vec<(String, Vec<
         }
         let bytes = std::fs::read(&spv).map_err(|e| format!("error: cannot read `{}`: {e}", spv.display()))?;
         let _ = std::fs::remove_file(&spv);
-        out.push((name, bytes.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect()));
+        out.push((name, bytes.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()));
     }
     Ok(out)
 }
@@ -89,6 +89,10 @@ fn device_libs() -> Option<String> {
     found.pop().map(|p| p.to_string_lossy().into_owned())
 }
 
+/// clang's CUDA device pass keeps the host's `__float128` macros, which NVPTX lacks;
+/// libstdc++ 14 headers then fail to compile in it.
+pub const NO_DEVICE_FLOAT128: [&str; 4] = ["-Xarch_device", "-U__FLOAT128__", "-Xarch_device", "-U__SIZEOF_FLOAT128__"];
+
 /// The compiler command for a CUDA or HIP build of `src` into `output`.
 pub fn device_command(gpu: Gpu, arch: Option<&str>, src: &Path, output: &Path) -> Result<(Command, String, &'static str), String> {
     let mut cmd;
@@ -107,6 +111,7 @@ pub fn device_command(gpu: Gpu, arch: Option<&str>, src: &Path, output: &Path) -
         name = "clang++".to_string();
         cmd = Command::new(&name);
         cmd.args(["-x", "cuda", "-std=c++20", "-O3", "-ffp-contract=fast", "-pthread", "-Wno-unknown-cuda-version"]);
+        cmd.args(NO_DEVICE_FLOAT128);
         cmd.arg(format!("--cuda-path={root}")).arg(format!("--cuda-gpu-arch={}", arch.unwrap_or("sm_80")));
         cmd.arg(format!("-L{root}/lib64")).arg("-lcudart");
     } else if runs("hipcc", "--version") {

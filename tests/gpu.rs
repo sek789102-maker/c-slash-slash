@@ -92,6 +92,7 @@ fn cuda_kernels_compile_to_nvidia_machine_code() {
             let o = Command::new("clang++")
                 .args(["-x", "cuda", "-std=c++20", "-O2", "--cuda-gpu-arch=sm_80", "-Wno-unknown-cuda-version", side, extra])
                 .arg(format!("--cuda-path={root}"))
+                .args(c2c::gpubuild::NO_DEVICE_FLOAT128)
                 .arg(&cu)
                 .arg("-o")
                 .arg(out)
