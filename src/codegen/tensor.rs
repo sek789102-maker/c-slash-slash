@@ -145,7 +145,7 @@ impl Gen<'_> {
         let loc = self.loc(span);
         if value.ty() == elem {
             let v = self.expr(value);
-            self.line(&format!("c2rt::fill(c2rt::view({dest}), static_cast<{}>({v}));", cpp_type(elem)));
+            self.line(&format!("c2rt::fill(c2rt::view({dest}), {});", super::types::convert(elem, &v)));
             return;
         }
         let same_rank = tensor_parts(value.ty()).1 == rank;

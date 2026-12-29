@@ -73,7 +73,7 @@ pub(super) fn check(s: &mut Sema, name: &str, args: &mut [Expr], expected: Optio
             let storage = if is_place(&args[0]) { Storage::View } else { Storage::Heap };
             Ok(Type::tensor(elem, vec![dims[1], dims[0]], storage))
         }
-        "softmax" => {
+        "softmax" | "log_softmax" => {
             s.arity(name, args, 1, span)?;
             let (elem, dims, _) = float_tensor(s, &mut args[0], name)?;
             Ok(Type::tensor(elem, dims, Storage::Heap))

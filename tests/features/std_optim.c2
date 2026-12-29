@@ -1,0 +1,77 @@
+// std/optim, std/schedule, std/train against reference implementations (numpy / PyTorch
+// update rules, computed independently).
+// expect: 0.49902 -1.49284 0.99651
+// expect: 0.94511 -1.94012 0.54741
+// expect: -2.09508 2.77709 1.34148
+// expect: 0.8128 -0.0855 0.6373
+// expect: 0.99015 -0.69221
+// expect: 0.1 0.5 0.55 0.5 0.75 0.25 0.125 0.5
+// expect: 0.6 1.0 0.55 0.04 1.0
+// expect: 6.0 6.0 1.0 2.0 -2.0 -0.75 0 true
+// expect: true 2.0 1024.0 false 512.0 1
+import "std/optim.c2";
+import "std/schedule.c2";
+import "std/train.c2";
+
+fn r5(v: f32) -> f32 { return round(v * 100000.0) / 100000.0; }
+fn r4(v: f32) -> f32 { return round(v * 10000.0) / 10000.0; }
+
+var p: tensor<f32, [?]> = zeros(3);
+p[0] = 1.0;
+p[1] = -2.0;
+p[2] = 0.5;
+var g: tensor<f32, [?]> = zeros(3);
+var o = adamw(3, 0.1, 0.01);
+var l = lion(3, 0.01, 0.1);
+var s = sgd(3, 0.1, 0.9);
+s.nesterov = true;
+var pl: tensor<f32, [?]> = clone(p);
+var ps: tensor<f32, [?]> = clone(p);
+for k in 0..5 {
+    g[0] = 2.0 * p[0] + 0.1 * k as f32;
+    g[1] = p[1] - 1.0;
+    g[2] = -0.5;
+    adamw_step(o, p, g);
+    lion_step(l, pl, g);
+    sgd_step(s, ps, g);
+}
+print(r5(p[0]), r5(p[1]), r5(p[2]));
+print(r5(pl[0]), r5(pl[1]), r5(pl[2]));
+print(r5(ps[0]), r5(ps[1]), r5(ps[2]));
+
+// Muon: Newton-Schulz orthogonalization of a tall matrix, then one step.
+var w: tensor<f32, [?, ?]> = zeros(3, 2);
+w[0, 0] = 1.0;
+w[0, 1] = 2.0;
+w[1, 0] = -1.0;
+w[1, 1] = 0.5;
+w[2, 0] = 0.3;
+w[2, 1] = -0.7;
+let gram = transpose(newton_schulz(w, 5)) @ newton_schulz(w, 5);
+print(r4(gram[0, 0]), r4(gram[0, 1]), r4(gram[1, 1]));
+var mu = muon(3, 2, 0.02, 0.0);
+var wm: tensor<f32, [?, ?]> = clone(w);
+muon_step(mu, wm, w);
+print(r5(wm[0, 0]), r5(wm[2, 1]));
+
+print(lr_warmup(0, 10, 1.0), lr_warmup(4, 10, 1.0), lr_cosine(50, 100, 1.0, 0.1), lr_warmup_cosine(60, 10, 110, 1.0, 0.0), lr_linear(25, 100, 1.0, 0.0), lr_step_decay(25, 10, 0.5, 1.0), lr_exponential(3, 0.5, 1.0), lr_inverse_sqrt(399, 100, 1.0));
+print(lr_wsd(5, 10, 100, 0.2, 1.0, 0.1), lr_wsd(50, 10, 100, 0.2, 1.0, 0.1), lr_wsd(90, 10, 100, 0.2, 1.0, 0.1), r5(lr_one_cycle(0, 100, 1.0, 0.3)), lr_one_cycle(30, 100, 1.0, 0.3));
+
+var gc: tensor<f32, [?]> = full(3.0, 4);
+let n0 = grad_norm(gc);
+let n1 = clip_grad_norm(gc, 1.0);
+var gv: tensor<f32, [?]> = full(3.0, 4);
+gv[1] = -9.0;
+clip_grad_value(gv, 2.0);
+var acc = grad_accum(4);
+accum_add(acc, gv);
+accum_add(acc, gc);
+let mean = accum_take(acc);
+print(n0, n1, r5(grad_norm(gc)), gv[0], gv[1], mean[1], acc.count, all_finite(mean));
+var sc = loss_scaler(1024.0);
+var big: tensor<f32, [?]> = full(2048.0, 2);
+let ok1 = scaler_unscale(sc, big);
+let b0 = big[0];
+let s1 = sc.scale;
+big[1] = 1.0 / 0.0;
+print(ok1, b0, s1, scaler_unscale(sc, big), sc.scale, sc.skipped);

@@ -3,6 +3,7 @@
 pub const CORE: &str = r#"
 #include <cstdlib>
 #include <algorithm>
+#include <bit>
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -42,6 +43,39 @@ inline const int c2_binary_stdout = (_setmode(_fileno(stdout), _O_BINARY), 0);
 namespace c2rt {
 using f16 = _Float16;
 using bf16 = __bf16;
+
+/// float -> bf16, rounding to nearest even in integer arithmetic (subnormals kept, NaN
+/// quieted): identical on every CPU and to the interpreter, and vectorizes safely.
+[[gnu::always_inline]] inline bf16 to_bf16(float f) noexcept {
+    std::uint32_t u = std::bit_cast<std::uint32_t>(f);
+    u = (u & 0x7fffffffu) > 0x7f800000u ? (u | 0x00400000u) : u + 0x7fffu + ((u >> 16) & 1u);
+    return std::bit_cast<bf16>(static_cast<std::uint16_t>(u >> 16));
+}
+/// double -> bf16 with a single rounding: round to odd into float first.
+[[gnu::always_inline]] inline bf16 to_bf16(double d) noexcept {
+    float f = static_cast<float>(d);
+    if (static_cast<double>(f) != d && d == d) {
+        std::uint32_t u = std::bit_cast<std::uint32_t>(f);
+        if (std::fabs(static_cast<double>(f)) > std::fabs(d)) --u;
+        f = std::bit_cast<float>(u | 1u);
+    }
+    return to_bf16(f);
+}
+/// A temporary as an lvalue, for `&T` parameters (it lives to the end of the call).
+template <class T>
+[[gnu::always_inline]] inline T& lv(T&& x) noexcept {
+    return x;
+}
+/// Numeric conversion (`static_cast`, except that conversions to bf16 use `to_bf16`).
+template <class T, class F>
+[[gnu::always_inline]] inline T cvt(F x) noexcept {
+    if constexpr (std::is_same_v<T, bf16> && !std::is_same_v<F, bf16>) {
+        if constexpr (std::is_same_v<F, double> || std::is_integral_v<F>) return to_bf16(static_cast<double>(x));
+        else return to_bf16(static_cast<float>(x));
+    } else {
+        return static_cast<T>(x);
+    }
+}
 
 [[gnu::always_inline]] inline void write(const char* s, std::size_t n) noexcept { std::fwrite(s, 1, n, stdout); }
 [[gnu::always_inline]] inline void put_str(std::string_view s) noexcept { write(s.data(), s.size()); }
@@ -123,7 +157,10 @@ template <class T> inline T gelu(T x) noexcept {
 }
 inline double gelu(double v) noexcept { return 0.5 * v * (1.0 + std::tanh(0.7978845608028654 * (v + 0.044715 * v * v * v))); }
 
-template <class T> inline T abs_v(T x) noexcept { return x < T(0) ? T(-x) : x; }
+template <class T> inline T abs_v(T x) noexcept {
+    if constexpr (std::is_integral_v<T>) return x < T(0) ? T(-x) : x;
+    else return std::signbit(static_cast<float>(x)) ? T(-x) : x;  // abs(-0.0) == 0.0
+}
 template <class T> inline T min_v(T a, T b) noexcept { return b < a ? b : a; }
 template <class T> inline T max_v(T a, T b) noexcept { return a < b ? b : a; }
 template <class T>

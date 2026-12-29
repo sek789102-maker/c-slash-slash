@@ -56,6 +56,19 @@ fn autodiff_training_and_newton() {
 }
 
 #[test]
+fn training_toolkit_optimizers_precision_resume() {
+    check("train_toolkit", &[]);
+    check("train_toolkit", &["--cxx", "g++"]);
+}
+
+#[test]
+fn finetune_lora_distill_dpo_grpo() {
+    check("finetune_align", &[]);
+    check("finetune_align", &["--debug"]);
+    check("finetune_align", &["--nan-check"]);
+}
+
+#[test]
 fn gpu_saxpy_emulated() {
     check("gpu_saxpy", &[]);
     check("gpu_saxpy", &["--debug"]);

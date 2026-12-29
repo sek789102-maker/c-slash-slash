@@ -26,6 +26,7 @@ pub const EXAMPLES: &[(&str, &str)] = &[
     ("hello.c2", include_str!("../examples/hello.c2")),
     ("god_mode.c2", include_str!("../examples/god_mode.c2")),
     ("autodiff.c2", include_str!("../examples/autodiff.c2")),
+    ("finetune_align.c2", include_str!("../examples/finetune_align.c2")),
     ("lang_tour.c2", include_str!("../examples/lang_tour.c2")),
     ("tensor_ops.c2", include_str!("../examples/tensor_ops.c2")),
     ("stdlib_tour.c2", include_str!("../examples/stdlib_tour.c2")),

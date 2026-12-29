@@ -1,0 +1,6 @@
+pretrained: accuracy on +1 100 % on +2 0 %
+lora: 48 trained numbers, 256 frozen; accuracy on +2 100 %
+qlora: base weight 96 bytes instead of 512 ; accuracy on +2 100 %
+distill: student 64 numbers vs teacher 256 ; accuracy on +2 100 %
+dpo: loss 0.693 -> 0.002 ; pairs ranked right 1.0 ; P(chosen) 0.0 -> 0.547
+grpo: mean reward per answer 2.109 -> 4.0 of 4

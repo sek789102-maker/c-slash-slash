@@ -1,0 +1,70 @@
+// std/fp8 (codes checked against a brute-force nearest-value search with ties to even),
+// std/lora (NF4 round trip, LoRA merge), std/align (losses and their gradients).
+// expect: 0 128 48 56 58 186 126 126 126 1 0 2 0 197 126 126 0 0 119 153
+// expect: 0 128 56 60 61 189 95 95 96 24 20 26 1 195 123 123 1 2 92 172
+// expect: true true true
+// expect: 72 512 true 0.0 true
+// expect: 0.768 0.333 true
+// expect: 0.0 1.633 -0.114 true
+// expect: true true 0.0 -100.0 -0.0
+import "std/fp8.c2";
+import "std/lora.c2";
+import "std/align.c2";
+
+fn r3(v: f32) -> f32 { return round(v * 1000.0) / 1000.0; }
+
+let vals: tensor<f32, [20]> = [0.0, -0.0, 0.5, 1.0625, 1.1875, -1.1875, 448.0, 460.0, 500.0, 0.001953125, 0.0009765625, 0.0029296875, 9.999999747378752e-06, -3.299999952316284, 57344.0, 60000.0, 1.52587890625e-05, 2.288818359375e-05, 240.0, -0.07000000029802322];
+var a: tensor<u8, [?]> = zeros(20);
+var b: tensor<u8, [?]> = zeros(20);
+var exact = true;
+for i in 0..20 {
+    a[i] = e4m3_encode(vals[i]);
+    b[i] = e5m2_encode(vals[i]);
+    // Decoding then encoding again is the identity on codes.
+    exact = exact && e4m3_encode(e4m3_decode(a[i])) == a[i] && e5m2_encode(e5m2_decode(b[i])) == b[i];
+}
+print(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19]);
+print(b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15], b[16], b[17], b[18], b[19]);
+var m: tensor<f32, [?, ?]> = zeros(2, 3);
+m[0, 0] = 3.0;
+m[0, 1] = -0.01;
+m[1, 2] = 100.0;
+let q = fp8_quantize(m, false);
+let back = fp8_dequantize(q);
+print(exact, back[1, 2] == 100.0, abs(back[0, 0] - 3.0) < 0.2);
+
+var r = rng_new(42);
+let w = randn(r, 16, 8, 1.0);
+let nq = nf4_quantize(w, 64);
+let wb = nf4_dequantize(nq);
+let rms = sqrt(sum((wb - w) * (wb - w)) / 128.0);
+var ad = lora_new(r, 8, 4, 2);
+var base: tensor<f32, [?, ?]> = zeros(8, 4);
+let x = randn(r, 3, 8, 1.0);
+let y0 = lora_apply(x, base, ad, 2.0);
+ad.b = randn(r, 2, 4, 1.0);
+let y1 = lora_apply(x, base, ad, 2.0);
+lora_merge(base, ad, 2.0);
+let y2 = x @ base;
+print(nf4_bytes(nq), 16 * 8 * 4, rms < 0.12, sum(y0 * y0), abs(y1[2, 3] - y2[2, 3]) < 0.0001);
+
+fn prefs(p: &tensor<f32, [?]>, pr: &tensor<f32, [?]>, rc: &tensor<f32, [?]>, rr: &tensor<f32, [?]>) -> f32 { return dpo_loss(p, pr, rc, rr, 0.5); }
+fn pg(lp: &tensor<f32, [?]>, old: &tensor<f32, [?]>, rf: &tensor<f32, [?]>, adv: &tensor<f32, [?]>) -> f32 { return grpo_loss(lp, old, rf, adv, 0.2, 0.04); }
+fn kd(s: &tensor<f32, [?, ?]>, t: &tensor<f32, [?, ?]>, lab: &tensor<i64, [?]>) -> f32 { return distill_mix(s, t, lab, 2.0, 0.7); }
+fn lm(s: &tensor<f32, [?, ?]>, toks: &tensor<i64, [?]>) -> f32 { return -seq_logprob(s, toks) + sum(token_logprobs(s, toks)) * 0.5; }
+let pc: tensor<f32, [3]> = [-3.0, -2.0, -5.0];
+let pr: tensor<f32, [3]> = [-4.0, -1.0, -5.5];
+let rc: tensor<f32, [3]> = [-3.5, -2.5, -4.0];
+let rr: tensor<f32, [3]> = [-3.5, -1.5, -6.0];
+print(r3(prefs(pc, pr, rc, rr)), r3(dpo_accuracy(pc, pr, rc, rr)), gradcheck(prefs, pc, pr, rc, rr) < 0.01);
+let rewards: tensor<f32, [4]> = [1.0, 0.0, 0.0, 3.0];
+let adv = group_advantages(rewards);
+let lp: tensor<f32, [4]> = [-2.0, -3.0, -1.0, -2.5];
+let old: tensor<f32, [4]> = [-2.1, -2.0, -1.0, -3.0];
+print(r3(adv[0]), r3(adv[3]), r3(pg(lp, old, old, adv)), gradcheck(pg, lp, old, old, adv) < 0.01);
+let s = randn(r, 3, 5, 1.0);
+let t = randn(r, 3, 5, 2.0);
+var lab: tensor<i64, [?]> = zeros(3);
+lab[0] = 4;
+lab[2] = 1;
+print(gradcheck(kd, s, t, lab) < 0.01, gradcheck(lm, s, lab) < 0.01, distill_loss(t, t, 2.0), log_sigmoid(-100.0), log_sigmoid(50.0));

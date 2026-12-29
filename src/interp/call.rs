@@ -58,7 +58,7 @@ impl<'p> Interp<'p> {
             }
             "abs" => {
                 let x = self.eval_scalar(&args[0])?;
-                let neg = num::binop(BinOp::Lt, t, x, Scalar::zero(t))?.b();
+                let neg = if t.is_float() { x.f().is_sign_negative() } else { num::binop(BinOp::Lt, t, x, Scalar::zero(t))?.b() };
                 Value::S(if neg { num::neg(t, x) } else { x })
             }
             "min" | "max" => {

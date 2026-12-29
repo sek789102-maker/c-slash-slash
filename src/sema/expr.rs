@@ -126,7 +126,7 @@ impl Sema {
         }
         // Scalars (possibly with an untyped literal on the left).
         let hint = if op.is_comparison() { None } else { expected };
-        let rt_probe = if !probe_l { self.expr(rhs, None).ok() } else { None };
+        let rt_probe = if !probe_l || lt.is_numeric() { self.expr(rhs, None).ok() } else { None };
         if rt_probe.is_some_and(|t| t.is_tensor()) {
             return self.tensor_binary(op, lhs, rhs, span);
         }

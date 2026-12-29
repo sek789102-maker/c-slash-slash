@@ -14,12 +14,33 @@
 - `--nan-check` (`c2c run` and `c2c interp`): stops at the first NaN or infinity with the
   `.c2` line that stored it, also inside generated derivative code.
 
+### Training library
+- `std/optim`: AdamW, Lion, SGD (momentum / Nesterov), Muon (Newton-Schulz); checked
+  against reference implementations.
+- `std/schedule`: warmup, cosine, warmup-cosine, linear, step, exponential, inverse-sqrt,
+  warmup-stable-decay, one-cycle.
+- `std/train`: gradient-norm and value clipping, gradient accumulation, dynamic loss
+  scaling, EMA of weights. Checkpoints: `save` / `load` of a struct holding model,
+  optimizer, step and RNG; resumed runs are bit-identical.
+- `std/fp8`: OCP E4M3 / E5M2 encode and decode (round to nearest even, saturating),
+  FP8 matrices with per-tensor scales, `fp8_e4m3` for FP8 training (E5M2 gradients).
+- `std/lora`: LoRA adapters, QLoRA with NF4 4-bit base weights, merging.
+- `std/align`: cross-entropy from logits, token / sequence log-probabilities,
+  distillation, DPO, GRPO.
+- Examples `train_toolkit.c2` and `finetune_align.c2`; guide `docs/training.md`.
+
 ### Language and runtime
+- `log_softmax(x)` builtin (numerically stable; first and second derivatives).
 - New builtins: `zeros_like`, `clone`, `full_like`, `reshape`, `numel`, `flatten`,
   `unflatten`, `resize`, `bytes`, `read_file`, `write_file`, `print_text`, `to_bits`,
   `from_bits`, `step`, `sign`, `gelu_grad`; `save` / `load` of whole structs
   (checkpoints); tensors up to rank 5.
 - Fix: `-t` of a fixed-size tensor failed to compile.
+- Fix: a typed scalar on the left of a tensor (`s * t`) was rejected.
+- Fix: bf16 matrix products and casts crashed Clang 18 on AVX-512 machines; f32 -> bf16
+  now rounds in integer arithmetic (same result as the interpreter on every CPU).
+- Fix: a struct returned by a call could not be passed straight to a `&` parameter.
+- Fix: `abs(-0.0)` returned `-0.0`.
 
 ## v0.5.1
 

@@ -13,6 +13,12 @@ MODULES = [
     ("stats", "Statistics and losses over `tensor<f32, [?]>` (f64 accumulation)."),
     ("bits", "Bit manipulation and memory-mapped register fields for hardware control."),
     ("time", "Wall-clock timing for benchmarks."),
+    ("optim", "Optimizers: AdamW, Lion, SGD with momentum (over `flatten`ed parameters) and Muon (per weight matrix). See [training.md](training.md)."),
+    ("schedule", "Learning-rate schedules: pure functions of the step, so resumed runs continue exactly."),
+    ("train", "Training loop utilities: gradient clipping and accumulation, dynamic loss scaling, weight averaging."),
+    ("fp8", "8-bit floats (OCP E4M3 / E5M2): encoding, FP8 matrices with per-tensor scales, and FP8 training with a straight-through gradient."),
+    ("lora", "LoRA adapters and QLoRA with 4-bit NF4 base weights."),
+    ("align", "Language-model losses: cross-entropy from logits, distillation, DPO, GRPO."),
 ]
 HEADER = """# Standard library
 
@@ -44,7 +50,7 @@ def module_table(name):
             if t.startswith("///"):
                 doc.append(t[3:].strip())
                 continue
-            if t.startswith(("fn ", "const ", "struct ")):
+            if t.startswith(("fn ", "const ", "struct ", "@grad")):
                 sig = t.rstrip("{").strip().rstrip(";")
                 if t.startswith("struct "):
                     sig += " { ... }"

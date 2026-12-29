@@ -47,11 +47,27 @@ inline void softmax(View<T, R> in, View<T, R> out) {
             A e;
             if constexpr (std::is_same_v<A, float>) e = fast_exp(static_cast<A>(a[j * sa]) - mx);
             else e = std::exp(static_cast<A>(a[j * sa]) - mx);
-            b[j * sb] = static_cast<T>(e);
+            b[j * sb] = cvt<T>(e);
             total += e;
         }
         const A inv = A(1) / total;
-        for (i64 j = 0; j < n; ++j) b[j * sb] = static_cast<T>(static_cast<A>(b[j * sb]) * inv);
+        for (i64 j = 0; j < n; ++j) b[j * sb] = cvt<T>(static_cast<A>(b[j * sb]) * inv);
+    });
+}
+
+template <class T, int R>
+inline void log_softmax(View<T, R> in, View<T, R> out) {
+    rows2(in, out, [](T* a, i64 sa, T* b, i64 sb, i64 n) {
+        using A = acc_t<T>;
+        A mx = -std::numeric_limits<A>::infinity();
+        for (i64 j = 0; j < n; ++j) mx = std::max(mx, static_cast<A>(a[j * sa]));
+        A total = 0;
+        for (i64 j = 0; j < n; ++j) {
+            if constexpr (std::is_same_v<A, float>) total += fast_exp(static_cast<A>(a[j * sa]) - mx);
+            else total += std::exp(static_cast<A>(a[j * sa]) - mx);
+        }
+        const A shift = mx + std::log(total);
+        for (i64 j = 0; j < n; ++j) b[j * sb] = cvt<T>(static_cast<A>(a[j * sa]) - shift);
     });
 }
 
@@ -69,7 +85,7 @@ inline void layernorm(View<T, R> in, View<T, 1> g, View<T, 1> be, float eps, Vie
         }
         const A rstd = A(1) / std::sqrt(var / static_cast<A>(n) + static_cast<A>(eps));
         for (i64 j = 0; j < n; ++j)
-            b[j * sb] = static_cast<T>((static_cast<A>(a[j * sa]) - mean) * rstd * static_cast<A>(g.d[j * g.s[0]]) + static_cast<A>(be.d[j * be.s[0]]));
+            b[j * sb] = cvt<T>((static_cast<A>(a[j * sa]) - mean) * rstd * static_cast<A>(g.d[j * g.s[0]]) + static_cast<A>(be.d[j * be.s[0]]));
     });
 }
 

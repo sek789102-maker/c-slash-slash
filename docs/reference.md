@@ -120,7 +120,7 @@ declarations; the main file's top-level statements form the program's entry poin
 |---|---|
 | Math (scalars, tensors elementwise) | `sqrt exp log tanh sin cos round floor ceil sigmoid relu gelu step sign gelu_grad` |
 | Scalar | `abs(x) min(a, b) max(a, b) fma(a, b, c) now() threads() exit(code) cstr(s) mmio_sim(n)` |
-| Tensors | `zeros(d...) full(value, d...) shape(t, axis) transpose(t) softmax(t) layernorm(t, gamma, beta) sum(t) sum(t, axis) save(path, t) load(path, t)` |
+| Tensors | `zeros(d...) full(value, d...) shape(t, axis) transpose(t) softmax(t) log_softmax(t) layernorm(t, gamma, beta) sum(t) sum(t, axis) save(path, t) load(path, t)` |
 | Values | `zeros_like(x) clone(x) full_like(t, v) reshape(t, d...) numel(x) flatten(x) unflatten(x, v) resize(t, d...)` (tensors and structs) |
 | Bytes and files | `bytes(s) read_file(path) write_file(path, data) print_text(data) to_bits(x) from_bits(n)` |
 | Autodiff ([autodiff.md](autodiff.md)) | `grad(f, x, ...) value_and_grad(f, x, ..., out) hvp(f, x, v, ...) jvp(f, x, v, ...) gradcheck(f, x, ...)` |

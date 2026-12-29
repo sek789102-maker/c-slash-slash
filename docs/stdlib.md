@@ -105,3 +105,116 @@ Wall-clock timing for benchmarks.
 | `fn elapsed_us(t: &Timer) -> f64` | Microseconds since the timer started. |
 | `fn timer_reset(t: &mut Timer)` | Restarts the timer. |
 | `fn gflops(flops: f64, seconds: f64) -> f64` | Throughput in GFLOP/s of `flops` operations done in `seconds`. |
+
+## std/optim
+
+Optimizers: AdamW, Lion, SGD with momentum (over `flatten`ed parameters) and Muon (per weight matrix). See [training.md](training.md).
+
+| Declaration | Description |
+|---|---|
+| `struct AdamW { ... }` | AdamW (Loshchilov & Hutter, 2019): Adam with decoupled weight decay. |
+| `fn adamw(n: i64, lr: f32, weight_decay: f32) -> AdamW` | AdamW state for `n` parameters (beta1 0.9, beta2 0.999, eps 1e-8). |
+| `fn adamw_step(o: &mut AdamW, p: &mut tensor<f32, [?]>, g: &tensor<f32, [?]>)` | One AdamW update of parameters `p` with gradient `g` (bias-corrected moments). |
+| `struct Lion { ... }` | Lion (Chen et al., 2023): sign of an interpolated momentum; one state vector, so half the memory of AdamW. Use a learning rate 3-10x smaller than for AdamW. |
+| `fn lion(n: i64, lr: f32, weight_decay: f32) -> Lion` | Lion state for `n` parameters (beta1 0.9, beta2 0.99). |
+| `fn lion_step(o: &mut Lion, p: &mut tensor<f32, [?]>, g: &tensor<f32, [?]>)` | One Lion update of `p` with gradient `g`. |
+| `struct Sgd { ... }` | SGD with (optionally Nesterov) momentum and L2 weight decay. |
+| `fn sgd(n: i64, lr: f32, momentum: f32) -> Sgd` | SGD state for `n` parameters. |
+| `fn sgd_step(o: &mut Sgd, p: &mut tensor<f32, [?]>, g: &tensor<f32, [?]>)` | One SGD update of `p` with gradient `g`. |
+| `struct Muon { ... }` | Muon (Jordan et al., 2024) for one weight matrix: momentum, then the update is orthogonalized by a Newton-Schulz iteration. Use AdamW for vectors (biases, norms) and embeddings. |
+| `fn muon(rows: i64, cols: i64, lr: f32, weight_decay: f32) -> Muon` | Muon state for a `rows` x `cols` matrix (momentum 0.95, Nesterov, 5 iterations). |
+| `fn newton_schulz(g: &tensor<f32, [?, ?]>, steps: i64) -> tensor<f32, [?, ?]>` | The nearest semi-orthogonal matrix to `g` (approximately `U V^T` of its SVD), by `steps` quintic Newton-Schulz iterations with Muon's coefficients. |
+| `fn muon_step(o: &mut Muon, w: &mut tensor<f32, [?, ?]>, g: &tensor<f32, [?, ?]>)` | One Muon update of matrix `w` with gradient `g`. |
+
+## std/schedule
+
+Learning-rate schedules: pure functions of the step, so resumed runs continue exactly.
+
+| Declaration | Description |
+|---|---|
+| `fn lr_warmup(step: i64, warmup: i64, base: f32) -> f32` | Linear warmup from 0 to `base` over `warmup` steps, then constant. |
+| `fn lr_cosine(step: i64, total: i64, base: f32, min_lr: f32) -> f32` | Cosine decay from `base` to `min_lr` over `total` steps, then `min_lr`. |
+| `fn lr_warmup_cosine(step: i64, warmup: i64, total: i64, base: f32, min_lr: f32) -> f32` | Linear warmup over `warmup` steps, then cosine decay to `min_lr` at step `total` (the usual schedule for transformers). |
+| `fn lr_linear(step: i64, total: i64, base: f32, end: f32) -> f32` | Linear interpolation from `base` to `end` over `total` steps. |
+| `fn lr_step_decay(step: i64, every: i64, gamma: f32, base: f32) -> f32` | `base` times `gamma` every `every` steps. |
+| `fn lr_exponential(step: i64, gamma: f32, base: f32) -> f32` | `base * gamma^step`. |
+| `fn lr_inverse_sqrt(step: i64, warmup: i64, base: f32) -> f32` | Linear warmup, then `base / sqrt(step / warmup)` (the original Transformer schedule). |
+| `fn lr_wsd(step: i64, warmup: i64, total: i64, decay_frac: f32, base: f32, min_lr: f32) -> f32` | Warmup-stable-decay: linear warmup, constant `base`, then a linear decay to `min_lr` over the last `decay_frac` of the `total` steps. |
+| `fn lr_one_cycle(step: i64, total: i64, max_lr: f32, pct_start: f32) -> f32` | One-cycle (Smith, 2018): cosine ramp from `max_lr / 25` up to `max_lr` over the first `pct_start` of `total`, then cosine annealing down to `max_lr / 10000`. |
+
+## std/train
+
+Training loop utilities: gradient clipping and accumulation, dynamic loss scaling, weight averaging.
+
+| Declaration | Description |
+|---|---|
+| `fn grad_norm(g: &tensor<f32, [?]>) -> f32` | Euclidean norm of a gradient vector (f64 accumulation). |
+| `fn clip_grad_norm(g: &mut tensor<f32, [?]>, max_norm: f32) -> f32` | Scales `g` so its norm is at most `max_norm`; returns the norm before clipping. |
+| `fn clip_grad_value(g: &mut tensor<f32, [?]>, limit: f32)` | Clamps every gradient element to `[-limit, limit]`. |
+| `fn all_finite(g: &tensor<f32, [?]>) -> bool` | True if no element is NaN or infinite. |
+| `struct GradAccum { ... }` | Sum of gradients from several micro-batches (a large batch in small memory). |
+| `fn grad_accum(n: i64) -> GradAccum` | An empty accumulator for `n` parameters. |
+| `fn accum_add(a: &mut GradAccum, g: &tensor<f32, [?]>)` | Adds one micro-batch gradient. |
+| `fn accum_take(a: &mut GradAccum) -> tensor<f32, [?]>` | The mean of the accumulated gradients; empties the accumulator. |
+| `struct LossScaler { ... }` | Dynamic loss scaling for f16 training: multiply the loss by `scale`, then call `scaler_unscale` on the gradients before the optimizer step. |
+| `fn loss_scaler(init: f32) -> LossScaler` | A loss scaler starting at `init` (65536 is typical); doubles after 2000 good steps. |
+| `fn scaler_unscale(s: &mut LossScaler, g: &mut tensor<f32, [?]>) -> bool` | Divides `g` by the loss scale. Returns false (skip this step) and halves the scale if any gradient overflowed; grows the scale after `growth_interval` good steps. |
+| `fn ema_update(avg: &mut tensor<f32, [?]>, p: &tensor<f32, [?]>, decay: f32)` | Exponential moving average of parameters: `avg = decay * avg + (1 - decay) * p` (weight averaging for evaluation, diffusion models, teachers in distillation). |
+
+## std/fp8
+
+8-bit floats (OCP E4M3 / E5M2): encoding, FP8 matrices with per-tensor scales, and FP8 training with a straight-through gradient.
+
+| Declaration | Description |
+|---|---|
+| `fn round_even(y: f32) -> i64` | Rounds `y >= 0` to the nearest integer, ties to even. |
+| `fn pow2(e: i64) -> f32` | 2^e as f32 (for -126 <= e <= 127). |
+| `fn fp8_encode(x: f32, mant: i64, bias: i64, top: f32, max_code: u8) -> u8` | Encodes with `mant` mantissa bits and exponent `bias`; magnitudes of at least `top` (the largest finite value) saturate to code `max_code`. |
+| `fn fp8_decode(b: u8, mant: i64, bias: i64) -> f32` | Decodes a code with `mant` mantissa bits and exponent `bias` (no NaN handling). |
+| `fn e4m3_encode(x: f32) -> u8` | f32 -> E4M3 byte (saturating; NaN -> 0x7f). |
+| `fn e4m3_decode(b: u8) -> f32` | E4M3 byte -> f32. |
+| `fn e5m2_encode(x: f32) -> u8` | f32 -> E5M2 byte (saturating; NaN -> 0x7f). |
+| `fn e5m2_decode(b: u8) -> f32` | E5M2 byte -> f32 (0x7c is infinity, 0x7d-0x7f NaN). |
+| `struct Fp8 { ... }` | A matrix stored in FP8: one byte per element, `x = decode(byte) / scale`. |
+| `fn fp8_scale(x: &tensor<f32, [?, ?]>, e5m2: bool) -> f32` | The per-tensor scale that maps the largest \|x\| to the format's maximum. |
+| `fn fp8_quantize(x: &tensor<f32, [?, ?]>, e5m2: bool) -> Fp8` | Quantizes a matrix to FP8 (E4M3, or E5M2 if `e5m2`) with a per-tensor scale. |
+| `fn fp8_dequantize(q: &Fp8) -> tensor<f32, [?, ?]>` | The f32 matrix an `Fp8` holds. |
+| `fn fp8_round(x: &tensor<f32, [?, ?]>, e5m2: bool) -> tensor<f32, [?, ?]>` | `x` rounded through FP8 and back (per-tensor scaled). |
+| `fn fp8_e4m3_grad(x: &tensor<f32, [?, ?]>, g: &tensor<f32, [?, ?]>, dx: &mut tensor<f32, [?, ?]>)` | Backward rule of `fp8_e4m3`: the gradient passes straight through, rounded to E5M2. |
+| `@grad(fp8_e4m3_grad) fn fp8_e4m3(x: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | FP8 training: `x` rounded through E4M3 in the forward pass; its gradient is rounded through E5M2 (the usual FP8 recipe; matrix products then accumulate in f32). |
+
+## std/lora
+
+LoRA adapters and QLoRA with 4-bit NF4 base weights.
+
+| Declaration | Description |
+|---|---|
+| `struct Lora { ... }` | A low-rank adapter for a `d_in` x `d_out` weight: `w + scale * a @ b`. |
+| `fn lora_new(r: &mut Rng, d_in: i64, d_out: i64, rank: i64) -> Lora` | A new adapter of rank `rank`: `a` random (std 1/sqrt(d_in)), `b` zero, so training starts from the base model. |
+| `fn lora_scale(alpha: f32, l: &Lora) -> f32` | The usual LoRA scale `alpha / rank`. |
+| `fn lora_apply(x: &tensor<f32, [?, ?]>, w: &tensor<f32, [?, ?]>, l: &Lora, scale: f32) -> tensor<f32, [?, ?]>` | `x @ (w + scale * a @ b)` without forming the update: two thin matrix products. |
+| `fn lora_merge(w: &mut tensor<f32, [?, ?]>, l: &Lora, scale: f32)` | Folds the adapter into `w` (for inference at the base model's speed). |
+| `struct Nf4 { ... }` | A matrix in 4-bit NormalFloat: two codes per byte, one absmax per `block` weights. |
+| `fn nf4_level(c: i64) -> f32` | The 16 NF4 levels (quantiles of a standard normal, scaled to [-1, 1]). |
+| `fn nf4_code(v: f32) -> i64` | The NF4 code nearest to `v` in [-1, 1]. |
+| `fn nf4_quantize(w: &tensor<f32, [?, ?]>, block: i64) -> Nf4` | Quantizes `w` to NF4 with one scale per `block` consecutive weights (64 is typical). |
+| `fn nf4_dequantize(q: &Nf4) -> tensor<f32, [?, ?]>` | The f32 matrix an `Nf4` holds. |
+| `fn nf4_bytes(q: &Nf4) -> i64` | Bytes an `Nf4` occupies (codes plus scales). |
+| `fn qlora_apply(x: &tensor<f32, [?, ?]>, base: &Nf4, l: &Lora, scale: f32) -> tensor<f32, [?, ?]>` | QLoRA layer: `x @ (dequantize(base) + scale * a @ b)`. |
+
+## std/align
+
+Language-model losses: cross-entropy from logits, distillation, DPO, GRPO.
+
+| Declaration | Description |
+|---|---|
+| `fn softmax_cross_entropy(logits: &tensor<f32, [?, ?]>, labels: &tensor<i64, [?]>) -> f32` | Mean cross-entropy of `logits` against integer class `labels` (one per row). |
+| `fn token_logprobs(logits: &tensor<f32, [?, ?]>, tokens: &tensor<i64, [?]>) -> tensor<f32, [?]>` | Log-probability of each target token: `log_softmax(logits)[t, tokens[t]]`. |
+| `fn seq_logprob(logits: &tensor<f32, [?, ?]>, tokens: &tensor<i64, [?]>) -> f32` | Log-probability of a whole sequence (the sum over its tokens). |
+| `fn distill_loss(student: &tensor<f32, [?, ?]>, teacher: &tensor<f32, [?, ?]>, temperature: f32) -> f32` | Knowledge distillation (Hinton et al., 2015): `T^2 * KL(teacher \|\| student)` of the temperature-softened distributions, averaged over rows. |
+| `fn distill_mix(student: &tensor<f32, [?, ?]>, teacher: &tensor<f32, [?, ?]>, labels: &tensor<i64, [?]>, temperature: f32, alpha: f32) -> f32` | Distillation mixed with the hard-label loss: `alpha * distill + (1 - alpha) * CE`. |
+| `fn log_sigmoid(z: f32) -> f32` | `log(sigmoid(z))` without overflow (each branch is smooth, so the derivative is exact everywhere, including at 0). |
+| `fn dpo_loss(pc: &tensor<f32, [?]>, pr: &tensor<f32, [?]>, rc: &tensor<f32, [?]>, rr: &tensor<f32, [?]>, beta: f32) -> f32` | DPO (Rafailov et al., 2023) over a batch of preference pairs: sequence log-probabilities of the chosen / rejected answers under the policy (`pc`, `pr`) and the frozen reference model (`rc`, `rr`). `beta` (about 0.1) limits drift from the reference. |
+| `fn dpo_accuracy(pc: &tensor<f32, [?]>, pr: &tensor<f32, [?]>, rc: &tensor<f32, [?]>, rr: &tensor<f32, [?]>) -> f32` | Fraction of pairs where the policy prefers the chosen answer more than the reference does. |
+| `fn group_advantages(rewards: &tensor<f32, [?]>) -> tensor<f32, [?]>` | GRPO advantages (Shao et al., 2024) for one group of answers to the same prompt: rewards normalized by the group's mean and standard deviation. |
+| `fn grpo_loss(logp: &tensor<f32, [?]>, logp_old: &tensor<f32, [?]>, logp_ref: &tensor<f32, [?]>, adv: &tensor<f32, [?]>, clip_eps: f32, kl_beta: f32) -> f32` | GRPO / PPO clipped policy loss for a group: sequence log-probabilities under the current policy (`logp`), the policy that sampled them (`logp_old`) and the reference (`logp_ref`), with advantages `adv`. `clip_eps` about 0.2; `kl_beta` weights the unbiased KL estimate `exp(r) - r - 1` to the reference. |

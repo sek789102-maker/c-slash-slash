@@ -9,7 +9,7 @@ use crate::token::Span;
 use crate::types::{static_len, Dim, Storage, Type};
 
 pub const TENSOR_BUILTINS: &[&str] = &[
-    "zeros", "full", "shape", "transpose", "softmax", "layernorm", "sum", "save", "load", "vload", "vstore",
+    "zeros", "full", "shape", "transpose", "softmax", "log_softmax", "layernorm", "sum", "save", "load", "vload", "vstore",
     "splat", "hsum",
 ];
 

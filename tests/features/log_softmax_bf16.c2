@@ -1,0 +1,61 @@
+// `log_softmax` (stable for large logits, with first and second derivatives) and bf16
+// matrix products with fused epilogues (once crashed clang's AVX-512 backend), and
+// bf16 rounding: ties to even, subnormals, f64 -> bf16 in one rounding.
+// expect: -0.50459695 -3.504597 -4.070774 0.9999999
+// expect: true -1.0370189
+// expect: true 8.077018 -24.083129
+// expect: -1000.0
+// expect: 26.75 26.25 4.5 26.25 35310.0
+// expect: 1.0 1.015625 9.1835e-41 1.0078125 1.0 1.015625 9.1835e-41 -3.0040553e+38
+fn f(x: tensor<f32, [?, ?]>) -> f32 {
+    let y = log_softmax(x);
+    return -(y[0, 1] + y[1, 2]) + sum(y * y) * 0.01;
+}
+fn g(x: tensor<f64, [?]>) -> f64 {
+    let y = log_softmax(x * 2.0);
+    return y[1] * y[1];
+}
+fn r6(x: f64) -> f64 { return round(x * 1000000.0) / 1000000.0; }
+
+var x: tensor<f32, [?, ?]> = zeros(2, 3);
+x[0, 0] = 1.0;
+x[0, 1] = -2.0;
+x[0, 2] = 0.5;
+x[1, 0] = 3.0;
+x[1, 1] = 0.1;
+x[1, 2] = -1.0;
+let y = log_softmax(x);
+print(y[0, 0], y[0, 1], y[1, 2], sum(exp(y), 1)[1]);
+print(gradcheck(f, x) < 0.01, grad(f, x)[0, 1]);
+var v: tensor<f64, [?]> = zeros(3);
+v[0] = 0.3;
+v[1] = -1.0;
+v[2] = 2.0;
+var d: tensor<f64, [?]> = zeros(3);
+d[1] = 1.0;
+print(gradcheck(g, v) < 0.000001, r6(hvp(g, v, d)[1]), r6(jvp(g, v, d)));
+let big: tensor<f32, [3]> = [1000.0, 0.0, -1000.0];
+print(log_softmax(big)[1]);
+
+let a: tensor<f32, [?, ?]> = full(1.5, 33, 70);
+let b = a as bf16;
+let w: tensor<bf16, [?, ?]> = full(0.25 as bf16, 70, 40);
+let bias: tensor<bf16, [?]> = full(0.5 as bf16, 40);
+let c = relu(b @ w + bias);
+let m = (b @ w) as f32;
+let e = b * (2.0 as bf16) + b;
+let t = transpose(w) @ transpose(b);
+print(c[32, 39], m[0, 0], e[3, 3], t[1, 2], sum(c as f32));
+
+// bf16 rounding is identical in both backends on every CPU.
+let ra: f32 = 1.00390625;
+let rb: f32 = 1.01171875;
+let rc: f32 = 1e-40;
+let rd: f64 = 1.0039062500000002;
+var rt: tensor<f32, [?]> = zeros(4);
+rt[0] = ra;
+rt[1] = rb;
+rt[2] = rc;
+rt[3] = -3.0e38;
+let ru = rt as bf16;
+print(ra as bf16, rb as bf16, rc as bf16, rd as bf16, ru[0], ru[1], ru[2], ru[3]);

@@ -16,7 +16,9 @@ fn expected(name: &str) -> String {
 
 #[test]
 fn examples_match_compiled_output() {
-    for name in ["hello", "god_mode", "lang_tour", "tensor_ops", "stdlib_tour", "gpu_saxpy", "autodiff"] {
+    // train_toolkit is checked the same way by hand: a debug-built interpreter needs
+    // minutes for its 3000 training steps (its parts run in tests/features/*.c2).
+    for name in ["hello", "god_mode", "lang_tour", "tensor_ops", "stdlib_tour", "gpu_saxpy", "autodiff", "finetune_align"] {
         let out = c2c(&["interp", &example(&format!("{name}.c2"))]);
         assert!(out.status.success(), "{name}: {}", stderr(&out));
         assert_eq!(stdout(&out), expected(name), "{name}");

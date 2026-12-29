@@ -133,8 +133,8 @@ impl Gen<'_> {
         };
         let v = self.expr(value);
         if super::types::needs_narrowing(tt) {
-            let ct = cpp_type(tt);
-            self.line(&format!("{place} = static_cast<{ct}>({place} {} {v});", op.symbol()));
+            let code = super::types::convert(tt, &format!("{place} {} {v}", op.symbol()));
+            self.line(&format!("{place} = {code};"));
         } else {
             self.line(&format!("{place} {}= {v};", op.symbol()));
         }

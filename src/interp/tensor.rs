@@ -101,6 +101,7 @@ impl<'p> Interp<'p> {
                 Value::T(x)
             }
             "softmax" => Value::T(softmax(&self.tensor_of(&args[0])?, elem_of(t))),
+            "log_softmax" => Value::T(log_softmax(&self.tensor_of(&args[0])?, elem_of(t))),
             "layernorm" => {
                 let x = self.tensor_of(&args[0])?;
                 let (g, b) = (self.tensor_of(&args[1])?, self.tensor_of(&args[2])?);
@@ -214,6 +215,29 @@ fn matmul(a: &Tensor, b: &Tensor, elem: Type, out_elem: Type) -> R<Tensor> {
 }
 
 /// Row-wise softmax over the last axis (f32 rows use `fast_exp`, like the runtime).
+/// Mirrors `c2rt::log_softmax`: `x - max - log(sum(exp(x - max)))` per last-axis row.
+fn log_softmax(x: &Tensor, elem: Type) -> Tensor {
+    let data = x.to_vec();
+    let len = *x.dims.last().unwrap_or(&1);
+    let mut out = Vec::with_capacity(data.len());
+    for row in data.chunks(len.max(1)) {
+        if elem == Type::F64 {
+            let mx = row.iter().map(|s| s.f()).fold(f64::NEG_INFINITY, f64::max);
+            let shift = mx + row.iter().map(|s| (s.f() - mx).exp()).sum::<f64>().ln();
+            out.extend(row.iter().map(|s| Scalar::F(s.f() - shift)));
+        } else {
+            let mx = row.iter().map(|s| s.f() as f32).fold(f32::NEG_INFINITY, f32::max);
+            let mut total = 0.0f32;
+            for s in row {
+                total += num::fast_exp(s.f() as f32 - mx);
+            }
+            let shift = mx + total.ln();
+            out.extend(row.iter().map(|s| Scalar::F(num::round_f(elem, (s.f() as f32 - shift) as f64))));
+        }
+    }
+    Tensor::from_vec(x.dims.clone(), out)
+}
+
 fn softmax(x: &Tensor, elem: Type) -> Tensor {
     let data = x.to_vec();
     let len = *x.dims.last().unwrap_or(&1);

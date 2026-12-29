@@ -284,6 +284,18 @@ impl Ctx<'_> {
                 ds.push("1".into());
                 one(self, format!("({y} * ({g} - reshape(sum({g} * {y}, {}), {})))", rank - 1, ds.join(", ")))
             }
+            "log_softmax" => {
+                // d x = g - softmax(x) * sum(g) over the last axis, softmax(x) = exp(y).
+                let y = self.result(e, ind);
+                let g = self.bind(et, g.to_string(), ind);
+                let rank = dims_of(et).len();
+                if rank == 1 {
+                    return one(self, format!("({g} - exp({y}) * sum({g}))"));
+                }
+                let mut ds: Vec<String> = (0..rank - 1).map(|j| self.dim(&y, et, j)).collect();
+                ds.push("1".into());
+                one(self, format!("({g} - exp({y}) * reshape(sum({g}, {}), {}))", rank - 1, ds.join(", ")))
+            }
             "layernorm" => self.adj_layernorm(r, args, g, ind),
             "flatten" => {
                 let z = self.fresh("z");

@@ -1,0 +1,80 @@
+// std/schedule.c2 — learning-rate schedules: pure functions of the step (0-based), so
+// a resumed run continues exactly where it stopped. Assign the result to `opt.lr`.
+
+/// Linear warmup from 0 to `base` over `warmup` steps, then constant.
+fn lr_warmup(step: i64, warmup: i64, base: f32) -> f32 {
+    if step < warmup {
+        return base * (step + 1) as f32 / warmup as f32;
+    }
+    return base;
+}
+
+/// Cosine decay from `base` to `min_lr` over `total` steps, then `min_lr`.
+fn lr_cosine(step: i64, total: i64, base: f32, min_lr: f32) -> f32 {
+    if step >= total {
+        return min_lr;
+    }
+    let t = step as f64 / max(total, 1) as f64;
+    return min_lr + (base - min_lr) * (0.5 * (1.0 + cos(3.141592653589793 * t))) as f32;
+}
+
+/// Linear warmup over `warmup` steps, then cosine decay to `min_lr` at step `total`
+/// (the usual schedule for transformers).
+fn lr_warmup_cosine(step: i64, warmup: i64, total: i64, base: f32, min_lr: f32) -> f32 {
+    if step < warmup {
+        return lr_warmup(step, warmup, base);
+    }
+    return lr_cosine(step - warmup, total - warmup, base, min_lr);
+}
+
+/// Linear interpolation from `base` to `end` over `total` steps.
+fn lr_linear(step: i64, total: i64, base: f32, end: f32) -> f32 {
+    if step >= total {
+        return end;
+    }
+    return base + (end - base) * step as f32 / max(total, 1) as f32;
+}
+
+/// `base` times `gamma` every `every` steps.
+fn lr_step_decay(step: i64, every: i64, gamma: f32, base: f32) -> f32 {
+    let k = step / max(every, 1);
+    return base * exp(k as f64 * log(gamma as f64)) as f32;
+}
+
+/// `base * gamma^step`.
+fn lr_exponential(step: i64, gamma: f32, base: f32) -> f32 {
+    return base * exp(step as f64 * log(gamma as f64)) as f32;
+}
+
+/// Linear warmup, then `base / sqrt(step / warmup)` (the original Transformer schedule).
+fn lr_inverse_sqrt(step: i64, warmup: i64, base: f32) -> f32 {
+    if step < warmup {
+        return lr_warmup(step, warmup, base);
+    }
+    return base * sqrt(warmup as f64 / (step + 1) as f64) as f32;
+}
+
+/// Warmup-stable-decay: linear warmup, constant `base`, then a linear decay to `min_lr`
+/// over the last `decay_frac` of the `total` steps.
+fn lr_wsd(step: i64, warmup: i64, total: i64, decay_frac: f32, base: f32, min_lr: f32) -> f32 {
+    if step < warmup {
+        return lr_warmup(step, warmup, base);
+    }
+    let decay_steps = max((total as f32 * decay_frac) as i64, 1);
+    let start = total - decay_steps;
+    if step < start {
+        return base;
+    }
+    return lr_linear(step - start, decay_steps, base, min_lr);
+}
+
+/// One-cycle (Smith, 2018): cosine ramp from `max_lr / 25` up to `max_lr` over the first
+/// `pct_start` of `total`, then cosine annealing down to `max_lr / 10000`.
+fn lr_one_cycle(step: i64, total: i64, max_lr: f32, pct_start: f32) -> f32 {
+    let up = max((total as f32 * pct_start) as i64, 1);
+    let lo = max_lr / 25.0;
+    if step < up {
+        return max_lr - lr_cosine(step, up, max_lr - lo, 0.0);
+    }
+    return lr_cosine(step - up, total - up, max_lr, max_lr / 10000.0);
+}

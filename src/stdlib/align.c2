@@ -1,0 +1,108 @@
+// std/align.c2 — losses for language-model training, distillation and preference / RL
+// fine-tuning. All are differentiable with `grad`.
+//
+// Logits are `[tokens, vocab]` matrices; log-probabilities use the stable `log_softmax`.
+// Sequence log-probabilities (`seq_logprob`) feed DPO and GRPO.
+
+/// Mean cross-entropy of `logits` against integer class `labels` (one per row).
+fn softmax_cross_entropy(logits: &tensor<f32, [?, ?]>, labels: &tensor<i64, [?]>) -> f32 {
+    let lp = log_softmax(logits);
+    var s: f32 = 0.0;
+    for i in 0..shape(logits, 0) {
+        s = s - lp[i, labels[i]];
+    }
+    return s / shape(logits, 0) as f32;
+}
+
+/// Log-probability of each target token: `log_softmax(logits)[t, tokens[t]]`.
+fn token_logprobs(logits: &tensor<f32, [?, ?]>, tokens: &tensor<i64, [?]>) -> tensor<f32, [?]> {
+    let lp = log_softmax(logits);
+    var out: tensor<f32, [?]> = zeros(shape(tokens, 0));
+    for t in 0..shape(tokens, 0) {
+        out[t] = lp[t, tokens[t]];
+    }
+    return out;
+}
+
+/// Log-probability of a whole sequence (the sum over its tokens).
+fn seq_logprob(logits: &tensor<f32, [?, ?]>, tokens: &tensor<i64, [?]>) -> f32 {
+    let lp = log_softmax(logits);
+    var s: f32 = 0.0;
+    for t in 0..shape(tokens, 0) {
+        s = s + lp[t, tokens[t]];
+    }
+    return s;
+}
+
+/// Knowledge distillation (Hinton et al., 2015): `T^2 * KL(teacher || student)` of the
+/// temperature-softened distributions, averaged over rows.
+fn distill_loss(student: &tensor<f32, [?, ?]>, teacher: &tensor<f32, [?, ?]>, temperature: f32) -> f32 {
+    let ls = log_softmax(student / temperature);
+    let lt = log_softmax(teacher / temperature);
+    let n = shape(student, 0) as f32;
+    return temperature * temperature * sum(exp(lt) * (lt - ls)) / n;
+}
+
+/// Distillation mixed with the hard-label loss: `alpha * distill + (1 - alpha) * CE`.
+fn distill_mix(student: &tensor<f32, [?, ?]>, teacher: &tensor<f32, [?, ?]>, labels: &tensor<i64, [?]>, temperature: f32, alpha: f32) -> f32 {
+    return alpha * distill_loss(student, teacher, temperature) + (1.0 - alpha) * softmax_cross_entropy(student, labels);
+}
+
+/// `log(sigmoid(z))` without overflow (each branch is smooth, so the derivative is exact
+/// everywhere, including at 0).
+fn log_sigmoid(z: f32) -> f32 {
+    if z >= 0.0 {
+        return -log(1.0 + exp(-z));
+    }
+    return z - log(1.0 + exp(z));
+}
+
+/// DPO (Rafailov et al., 2023) over a batch of preference pairs: sequence
+/// log-probabilities of the chosen / rejected answers under the policy (`pc`, `pr`) and the
+/// frozen reference model (`rc`, `rr`). `beta` (about 0.1) limits drift from the reference.
+fn dpo_loss(pc: &tensor<f32, [?]>, pr: &tensor<f32, [?]>, rc: &tensor<f32, [?]>, rr: &tensor<f32, [?]>, beta: f32) -> f32 {
+    var s: f32 = 0.0;
+    let n = shape(pc, 0);
+    for i in 0..n {
+        s = s - log_sigmoid(beta * ((pc[i] - rc[i]) - (pr[i] - rr[i])));
+    }
+    return s / n as f32;
+}
+
+/// Fraction of pairs where the policy prefers the chosen answer more than the reference does.
+fn dpo_accuracy(pc: &tensor<f32, [?]>, pr: &tensor<f32, [?]>, rc: &tensor<f32, [?]>, rr: &tensor<f32, [?]>) -> f32 {
+    var k: i64 = 0;
+    for i in 0..shape(pc, 0) {
+        if (pc[i] - rc[i]) > (pr[i] - rr[i]) {
+            k += 1;
+        }
+    }
+    return k as f32 / max(shape(pc, 0), 1) as f32;
+}
+
+/// GRPO advantages (Shao et al., 2024) for one group of answers to the same prompt:
+/// rewards normalized by the group's mean and standard deviation.
+fn group_advantages(rewards: &tensor<f32, [?]>) -> tensor<f32, [?]> {
+    let n = shape(rewards, 0) as f32;
+    let m = sum(rewards) / n;
+    let d = rewards - m;
+    let sd = sqrt(sum(d * d) / n);
+    return d / (sd + 1e-6);
+}
+
+/// GRPO / PPO clipped policy loss for a group: sequence log-probabilities under the
+/// current policy (`logp`), the policy that sampled them (`logp_old`) and the reference
+/// (`logp_ref`), with advantages `adv`. `clip_eps` about 0.2; `kl_beta` weights the
+/// unbiased KL estimate `exp(r) - r - 1` to the reference.
+fn grpo_loss(logp: &tensor<f32, [?]>, logp_old: &tensor<f32, [?]>, logp_ref: &tensor<f32, [?]>, adv: &tensor<f32, [?]>, clip_eps: f32, kl_beta: f32) -> f32 {
+    var s: f32 = 0.0;
+    let n = shape(logp, 0);
+    for i in 0..n {
+        let ratio = exp(logp[i] - logp_old[i]);
+        let clipped = min(max(ratio, 1.0 - clip_eps), 1.0 + clip_eps);
+        let objective = min(ratio * adv[i], clipped * adv[i]);
+        let r = logp_ref[i] - logp[i];
+        s = s + kl_beta * (exp(r) - r - 1.0) - objective;
+    }
+    return s / n as f32;
+}

@@ -1,0 +1,110 @@
+// std/lora.c2 — parameter-efficient fine-tuning.
+//
+// LoRA (Hu et al., 2021): a frozen weight `w` plus a trainable low-rank update
+// `scale * a @ b`, so only `rank * (d_in + d_out)` numbers are trained and stored.
+// QLoRA (Dettmers et al., 2023): the frozen weight is kept in 4-bit NF4 (blockwise absmax
+// scaling, about 0.56 bytes per weight instead of 4) and dequantized on the fly.
+// Differentiate with respect to the `Lora` (make it the loss function's first parameter):
+// the base weights get no gradient and are never copied. The update is scaled by
+// `scale = alpha / rank` (a constant passed to each call, so it is not trained).
+
+import "std/random.c2";
+
+/// A low-rank adapter for a `d_in` x `d_out` weight: `w + scale * a @ b`.
+struct Lora {
+    a: tensor<f32, [?, ?]>,
+    b: tensor<f32, [?, ?]>,
+}
+
+/// A new adapter of rank `rank`: `a` random (std 1/sqrt(d_in)), `b` zero, so training
+/// starts from the base model.
+fn lora_new(r: &mut Rng, d_in: i64, d_out: i64, rank: i64) -> Lora {
+    let std = 1.0 / sqrt(d_in as f32);
+    return Lora { a: randn(r, d_in, rank, std), b: zeros(rank, d_out) };
+}
+
+/// The usual LoRA scale `alpha / rank`.
+fn lora_scale(alpha: f32, l: &Lora) -> f32 {
+    return alpha / shape(l.a, 1) as f32;
+}
+
+/// `x @ (w + scale * a @ b)` without forming the update: two thin matrix products.
+fn lora_apply(x: &tensor<f32, [?, ?]>, w: &tensor<f32, [?, ?]>, l: &Lora, scale: f32) -> tensor<f32, [?, ?]> {
+    return x @ w + scale * ((x @ l.a) @ l.b);
+}
+
+/// Folds the adapter into `w` (for inference at the base model's speed).
+fn lora_merge(w: &mut tensor<f32, [?, ?]>, l: &Lora, scale: f32) {
+    w += scale * (l.a @ l.b);
+}
+
+/// A matrix in 4-bit NormalFloat: two codes per byte, one absmax per `block` weights.
+struct Nf4 {
+    codes: tensor<u8, [?]>,
+    absmax: tensor<f32, [?]>,
+    rows: i64,
+    cols: i64,
+    block: i64,
+}
+
+/// The 16 NF4 levels (quantiles of a standard normal, scaled to [-1, 1]).
+fn nf4_level(c: i64) -> f32 {
+    let t: tensor<f32, [16]> = [-1.0, -0.6961928, -0.52507305, -0.3949175, -0.28444138, -0.18477343, -0.091050036, 0.0, 0.0795803, 0.1609302, 0.2461123, 0.33791524, 0.44070983, 0.562617, 0.72295684, 1.0];
+    return t[c];
+}
+
+/// The NF4 code nearest to `v` in [-1, 1].
+fn nf4_code(v: f32) -> i64 {
+    var best: i64 = 0;
+    var dist: f32 = 3.0;
+    for c in 0..16 {
+        let d = abs(v - nf4_level(c));
+        if d < dist {
+            dist = d;
+            best = c;
+        }
+    }
+    return best;
+}
+
+/// Quantizes `w` to NF4 with one scale per `block` consecutive weights (64 is typical).
+fn nf4_quantize(w: &tensor<f32, [?, ?]>, block: i64) -> Nf4 {
+    let rows = shape(w, 0);
+    let cols = shape(w, 1);
+    let n = rows * cols;
+    let nb = (n + block - 1) / block;
+    var q = Nf4 { codes: zeros((n + 1) / 2), absmax: zeros(nb), rows: rows, cols: cols, block: block };
+    for k in 0..nb {
+        var amax: f32 = 0.0;
+        for i in k * block..min((k + 1) * block, n) {
+            amax = max(amax, abs(w[i / cols, i % cols]));
+        }
+        q.absmax[k] = amax;
+        let inv = 1.0 / max(amax, 1e-30);
+        for i in k * block..min((k + 1) * block, n) {
+            let c = nf4_code(w[i / cols, i % cols] * inv) as u8;
+            q.codes[i / 2] = q.codes[i / 2] | (c << ((i % 2) * 4) as u8);
+        }
+    }
+    return q;
+}
+
+/// The f32 matrix an `Nf4` holds.
+fn nf4_dequantize(q: &Nf4) -> tensor<f32, [?, ?]> {
+    var out: tensor<f32, [?, ?]> = zeros(q.rows, q.cols);
+    for i in 0..q.rows * q.cols {
+        let c = (q.codes[i / 2] >> ((i % 2) * 4) as u8) & 15;
+        out[i / q.cols, i % q.cols] = nf4_level(c as i64) * q.absmax[i / q.block];
+    }
+    return out;
+}
+
+/// Bytes an `Nf4` occupies (codes plus scales).
+fn nf4_bytes(q: &Nf4) -> i64 {
+    return shape(q.codes, 0) + 4 * shape(q.absmax, 0);
+}
+
+/// QLoRA layer: `x @ (dequantize(base) + scale * a @ b)`.
+fn qlora_apply(x: &tensor<f32, [?, ?]>, base: &Nf4, l: &Lora, scale: f32) -> tensor<f32, [?, ?]> {
+    return x @ nf4_dequantize(base) + scale * ((x @ l.a) @ l.b);
+}

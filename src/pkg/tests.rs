@@ -39,7 +39,10 @@ fn std_imports_resolve_to_embedded_modules() {
 
 #[test]
 fn every_std_module_type_checks() {
-    for (name, text) in crate::stdlib::MODULES {
-        crate::check_source(text).unwrap_or_else(|e| panic!("std/{name}.c2: {}", e.message));
+    for (name, _) in crate::stdlib::MODULES {
+        // Through the loader, so modules may import other `std/...` modules.
+        let main = format!("import \"std/{name}.c2\";\nprint(1);\n");
+        let (mut program, mut sources) = crate::driver::load_text("main.c2", &main, &[]).unwrap_or_else(|e| panic!("std/{name}.c2: {e}"));
+        crate::ad::analyze(&mut program, &mut sources).unwrap_or_else(|e| panic!("std/{name}.c2: {}", e.message));
     }
 }

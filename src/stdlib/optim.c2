@@ -1,0 +1,133 @@
+// std/optim.c2 — optimizers: AdamW, Lion, SGD with momentum (over all parameters as one
+// f32 vector) and Muon (per weight matrix).
+//
+// A model struct goes through `flatten` / `unflatten`:
+//     let g = grad(loss, model, x, y);
+//     var p = flatten(model);
+//     adamw_step(opt, p, flatten(g));
+//     unflatten(model, p);
+// Every step is a few fused elementwise kernels. Set `opt.lr` each step to use a
+// schedule (std/schedule.c2). State is saved and resumed with `save` / `load`.
+
+/// AdamW (Loshchilov & Hutter, 2019): Adam with decoupled weight decay.
+struct AdamW {
+    lr: f32,
+    beta1: f32,
+    beta2: f32,
+    eps: f32,
+    weight_decay: f32,
+    step: i64,
+    m: tensor<f32, [?]>,
+    v: tensor<f32, [?]>,
+}
+
+/// AdamW state for `n` parameters (beta1 0.9, beta2 0.999, eps 1e-8).
+fn adamw(n: i64, lr: f32, weight_decay: f32) -> AdamW {
+    return AdamW { lr: lr, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: weight_decay, step: 0, m: zeros(n), v: zeros(n) };
+}
+
+/// One AdamW update of parameters `p` with gradient `g` (bias-corrected moments).
+fn adamw_step(o: &mut AdamW, p: &mut tensor<f32, [?]>, g: &tensor<f32, [?]>) {
+    o.step += 1;
+    let t = o.step as f64;
+    let c1 = 1.0 - exp(t * log(o.beta1 as f64));
+    let c2 = 1.0 - exp(t * log(o.beta2 as f64));
+    let step_size = (o.lr as f64 / c1) as f32;
+    let inv_c2 = (1.0 / sqrt(c2)) as f32;
+    let decay = 1.0 - o.lr * o.weight_decay;
+    o.m = o.beta1 * o.m + (1.0 - o.beta1) * g;
+    o.v = o.beta2 * o.v + (1.0 - o.beta2) * g * g;
+    p = decay * p - step_size * o.m / (sqrt(o.v) * inv_c2 + o.eps);
+}
+
+/// Lion (Chen et al., 2023): sign of an interpolated momentum; one state vector, so half
+/// the memory of AdamW. Use a learning rate 3-10x smaller than for AdamW.
+struct Lion {
+    lr: f32,
+    beta1: f32,
+    beta2: f32,
+    weight_decay: f32,
+    m: tensor<f32, [?]>,
+}
+
+/// Lion state for `n` parameters (beta1 0.9, beta2 0.99).
+fn lion(n: i64, lr: f32, weight_decay: f32) -> Lion {
+    return Lion { lr: lr, beta1: 0.9, beta2: 0.99, weight_decay: weight_decay, m: zeros(n) };
+}
+
+/// One Lion update of `p` with gradient `g`.
+fn lion_step(o: &mut Lion, p: &mut tensor<f32, [?]>, g: &tensor<f32, [?]>) {
+    let decay = 1.0 - o.lr * o.weight_decay;
+    p = decay * p - o.lr * sign(o.beta1 * o.m + (1.0 - o.beta1) * g);
+    o.m = o.beta2 * o.m + (1.0 - o.beta2) * g;
+}
+
+/// SGD with (optionally Nesterov) momentum and L2 weight decay.
+struct Sgd {
+    lr: f32,
+    momentum: f32,
+    weight_decay: f32,
+    nesterov: bool,
+    m: tensor<f32, [?]>,
+}
+
+/// SGD state for `n` parameters.
+fn sgd(n: i64, lr: f32, momentum: f32) -> Sgd {
+    return Sgd { lr: lr, momentum: momentum, weight_decay: 0.0, nesterov: false, m: zeros(n) };
+}
+
+/// One SGD update of `p` with gradient `g`.
+fn sgd_step(o: &mut Sgd, p: &mut tensor<f32, [?]>, g: &tensor<f32, [?]>) {
+    let d = g + o.weight_decay * p;
+    o.m = o.momentum * o.m + d;
+    if o.nesterov {
+        p -= o.lr * (d + o.momentum * o.m);
+    } else {
+        p -= o.lr * o.m;
+    }
+}
+
+/// Muon (Jordan et al., 2024) for one weight matrix: momentum, then the update is
+/// orthogonalized by a Newton-Schulz iteration. Use AdamW for vectors (biases, norms)
+/// and embeddings.
+struct Muon {
+    lr: f32,
+    momentum: f32,
+    weight_decay: f32,
+    nesterov: bool,
+    ns_steps: i64,
+    m: tensor<f32, [?, ?]>,
+}
+
+/// Muon state for a `rows` x `cols` matrix (momentum 0.95, Nesterov, 5 iterations).
+fn muon(rows: i64, cols: i64, lr: f32, weight_decay: f32) -> Muon {
+    return Muon { lr: lr, momentum: 0.95, weight_decay: weight_decay, nesterov: true, ns_steps: 5, m: zeros(rows, cols) };
+}
+
+/// The nearest semi-orthogonal matrix to `g` (approximately `U V^T` of its SVD), by
+/// `steps` quintic Newton-Schulz iterations with Muon's coefficients.
+fn newton_schulz(g: &tensor<f32, [?, ?]>, steps: i64) -> tensor<f32, [?, ?]> {
+    if shape(g, 0) > shape(g, 1) {
+        let t = clone(transpose(g));
+        return transpose(newton_schulz(t, steps));
+    }
+    var x: tensor<f32, [?, ?]> = g * (1.0 / (sqrt(sum(g * g)) + 1e-7));
+    for k in 0..steps {
+        let a = x @ transpose(x);
+        let b = -4.775 * a + 2.0315 * (a @ a);
+        x = 3.4445 * x + b @ x;
+    }
+    return x;
+}
+
+/// One Muon update of matrix `w` with gradient `g`.
+fn muon_step(o: &mut Muon, w: &mut tensor<f32, [?, ?]>, g: &tensor<f32, [?, ?]>) {
+    o.m = o.momentum * o.m + g;
+    var u: tensor<f32, [?, ?]> = clone(o.m);
+    if o.nesterov {
+        u = g + o.momentum * o.m;
+    }
+    let ortho = newton_schulz(u, o.ns_steps);
+    let aspect = max(1.0, shape(w, 0) as f32 / shape(w, 1) as f32);
+    w = (1.0 - o.lr * o.weight_decay) * w - (o.lr * sqrt(aspect)) * ortho;
+}

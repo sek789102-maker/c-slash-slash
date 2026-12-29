@@ -1,7 +1,7 @@
 //! Emission of fused tensor kernels (an `ir::Plan`) as C++: elementwise loop nests on the
 //! thread pool, GEMM calls with inlined epilogues, and row operators.
 
-use super::types::{cpp_type, gemm_acc, math_call, needs_narrowing, tensor_parts};
+use super::types::{convert, cpp_type, gemm_acc, math_call, needs_narrowing, tensor_parts};
 use super::Gen;
 use crate::ast::Expr;
 use crate::ir::{self, Graph, Kernel, Node, NodeId};
@@ -30,12 +30,12 @@ impl Ctx<'_, '_> {
     fn ew(&self, n: NodeId, mm: Option<NodeId>) -> String {
         let p = &self.p;
         if Some(n) == mm {
-            return format!("static_cast<{}>(c2_c[c2_j])", cpp_type(self.elem(n)));
+            return convert(self.elem(n), "c2_c[c2_j]");
         }
         let t = self.elem(n);
         let narrow = |code: String| {
             if needs_narrowing(t) {
-                format!("static_cast<{}>{code}", cpp_type(t))
+                convert(t, &code)
             } else {
                 code
             }
@@ -45,7 +45,7 @@ impl Ctx<'_, '_> {
             Node::Neg(a) => narrow(format!("(-{})", self.ew(*a, mm))),
             Node::Math(f, a) => math_call(f, t, &self.ew(*a, mm)),
             Node::Binary(op, a, b) => narrow(format!("({} {} {})", self.ew(*a, mm), op.symbol(), self.ew(*b, mm))),
-            Node::Cast(to, a) => format!("static_cast<{}>({})", cpp_type(*to), self.ew(*a, mm)),
+            Node::Cast(to, a) => convert(*to, &self.ew(*a, mm)),
             _ => format!("{p}pv{n}[c2_j * {p}q{n}]"),
         }
     }
@@ -219,12 +219,13 @@ impl Gen<'_> {
         let (elem, rank, _, _) = tensor_parts(cx.g.ty(n));
         let et = cpp_type(elem);
         match cx.g.nodes[n].0.clone() {
-            Node::Softmax(x) => {
+            Node::Softmax(x, log) => {
                 let sh = format!("{p}sh{n}");
                 self.line(&format!("auto {p}x{n} = {};", cx.view(x)));
                 self.line(&format!("const auto& {sh} = {p}x{n}.n;"));
                 self.output(cx, n, dest, &sh, true);
-                self.line(&format!("c2rt::softmax({p}x{n}, {p}o{n});"));
+                let f = if log { "log_softmax" } else { "softmax" };
+                self.line(&format!("c2rt::{f}({p}x{n}, {p}o{n});"));
             }
             Node::LayerNorm(x, gm, bt, eps) => {
                 let sh = format!("{p}sh{n}");

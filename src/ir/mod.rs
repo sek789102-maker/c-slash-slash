@@ -29,7 +29,8 @@ pub enum Node {
     Binary(BinOp, NodeId, NodeId),
     Cast(Type, NodeId),
     MatMul(NodeId, NodeId),
-    Softmax(NodeId),
+    /// Softmax over the last axis (`true`: log-softmax).
+    Softmax(NodeId, bool),
     /// x, gamma, beta, optional eps (scalar node).
     LayerNorm(NodeId, NodeId, NodeId, Option<NodeId>),
     SumAxis(NodeId, usize),
@@ -70,7 +71,7 @@ impl<'a> Graph<'a> {
     pub fn inputs(&self, n: NodeId) -> Vec<NodeId> {
         match &self.nodes[n].0 {
             Node::Leaf(_) | Node::Scalar(_) => vec![],
-            Node::Neg(a) | Node::Math(_, a) | Node::Cast(_, a) | Node::Softmax(a) | Node::SumAxis(a, _) | Node::Transpose(a) => {
+            Node::Neg(a) | Node::Math(_, a) | Node::Cast(_, a) | Node::Softmax(a, _) | Node::SumAxis(a, _) | Node::Transpose(a) => {
                 vec![*a]
             }
             Node::Binary(_, a, b) | Node::MatMul(a, b) => vec![*a, *b],
@@ -91,7 +92,7 @@ pub fn is_tensor_op(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Binary(..) | ExprKind::Cast(..) | ExprKind::Unary(UnOp::Neg, _) => true,
         ExprKind::Call(name, args) => match name.as_str() {
-            "softmax" | "layernorm" | "sum" => true,
+            "softmax" | "log_softmax" | "layernorm" | "sum" => true,
             "transpose" => !is_place(&args[0]),
             n => crate::sema::UNARY_MATH.contains(&n),
         },
@@ -130,7 +131,8 @@ fn lower_into<'a>(g: &mut Graph<'a>, e: &'a Expr) -> NodeId {
         ExprKind::Call(name, args) => {
             let mut ids: Vec<NodeId> = args.iter().map(|a| lower_into(g, a)).collect();
             match name.as_str() {
-                "softmax" => Node::Softmax(ids[0]),
+                "softmax" => Node::Softmax(ids[0], false),
+                "log_softmax" => Node::Softmax(ids[0], true),
                 "transpose" => Node::Transpose(ids[0]),
                 "sum" => {
                     let ExprKind::Int(axis) = args[1].kind else { unreachable!("axis folded by sema") };

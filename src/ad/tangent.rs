@@ -18,7 +18,7 @@ impl Ctx<'_> {
         let unary = matches!(
             name,
             "exp" | "log" | "sqrt" | "tanh" | "sigmoid" | "sin" | "cos" | "relu" | "gelu" | "abs" | "clone" | "transpose"
-                | "reshape" | "sum" | "flatten" | "softmax" | "gelu_grad"
+                | "reshape" | "sum" | "flatten" | "softmax" | "log_softmax" | "gelu_grad"
         );
         if unary {
             let Some(t) = self.tan(w, &args[0], ind)? else { return Ok(None) };
@@ -58,6 +58,20 @@ impl Ctx<'_> {
                         let mut ds: Vec<String> = (0..rank - 1).map(|j| self.dim(&y, et, j)).collect();
                         ds.push("1".into());
                         format!("({y} * ({t} - reshape(sum({t} * {y}, {}), {})))", rank - 1, ds.join(", "))
+                    }
+                }
+                "log_softmax" => {
+                    // t - sum(softmax(x) * t) over the last axis.
+                    let y = y();
+                    let p = format!("exp({y})");
+                    let t = self.bind(et, t, ind);
+                    let rank = et.as_tensor().unwrap().1.len();
+                    if rank == 1 {
+                        format!("({t} - sum({p} * {t}))")
+                    } else {
+                        let mut ds: Vec<String> = (0..rank - 1).map(|j| self.dim(&y, et, j)).collect();
+                        ds.push("1".into());
+                        format!("({t} - reshape(sum({p} * {t}, {}), {}))", rank - 1, ds.join(", "))
                     }
                 }
                 _ => return err("second derivatives through `gelu` are not available yet", e.span),

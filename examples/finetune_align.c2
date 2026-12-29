@@ -1,0 +1,202 @@
+// Fine-tuning and alignment on a tiny language model over 8 tokens:
+// pretraining, LoRA and QLoRA (4-bit NF4 base), knowledge distillation, DPO and GRPO.
+// The model predicts the next token from the current one: logits = onehot @ emb @ w.
+import "std/random.c2";
+import "std/optim.c2";
+import "std/lora.c2";
+import "std/align.c2";
+
+const V: i64 = 8;
+
+struct Lm {
+    emb: tensor<f32, [?, ?]>,
+    w: tensor<f32, [?, ?]>,
+}
+
+fn onehot(tokens: &tensor<i64, [?]>) -> tensor<f32, [?, ?]> {
+    var x: tensor<f32, [?, ?]> = zeros(shape(tokens, 0), V);
+    for t in 0..shape(tokens, 0) { x[t, tokens[t]] = 1.0; }
+    return x;
+}
+
+fn logits(m: &Lm, x: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> { return (x @ m.emb) @ m.w; }
+
+fn lm_loss(m: &Lm, x: &tensor<f32, [?, ?]>, y: &tensor<i64, [?]>) -> f32 {
+    return softmax_cross_entropy(logits(m, x), y);
+}
+
+// Percentage of rows whose most likely token is the target.
+fn accuracy(z: &tensor<f32, [?, ?]>, y: &tensor<i64, [?]>) -> i64 {
+    var hits: i64 = 0;
+    for i in 0..shape(z, 0) {
+        var best: i64 = 0;
+        for c in 1..V {
+            if z[i, c] > z[i, best] { best = c; }
+        }
+        if best == y[i] { hits += 1; }
+    }
+    return 100 * hits / shape(z, 0);
+}
+
+fn r3(v: f32) -> f32 { return round(v * 1000.0) / 1000.0; }
+
+// Every token followed by `(token + step) % V`.
+fn rule(step: i64, y: &mut tensor<i64, [?]>) {
+    for t in 0..V { y[t] = (t + step) % V; }
+}
+
+var r = rng_new(11);
+var prompts: tensor<i64, [?]> = zeros(V);
+for t in 0..V { prompts[t] = t; }
+let x = onehot(prompts);
+var next1: tensor<i64, [?]> = zeros(V);
+var next2: tensor<i64, [?]> = zeros(V);
+rule(1, next1);
+rule(2, next2);
+
+// 1. Pretrain on "next = token + 1".
+var base = Lm { emb: randn(r, V, 16, 0.5), w: randn(r, 16, V, 0.5) };
+var opt = adamw(numel(base), 0.05, 0.0);
+for s in 0..150 {
+    let g = grad(lm_loss, base, x, next1);
+    var p = flatten(base);
+    adamw_step(opt, p, flatten(g));
+    unflatten(base, p);
+}
+print("pretrained: accuracy on +1", accuracy(logits(base, x), next1), "% on +2", accuracy(logits(base, x), next2), "%");
+
+// 2. LoRA: teach "next = token + 2" with a rank-2 adapter on `w`; the base stays frozen.
+fn lora_loss(l: &Lora, m: &Lm, x: &tensor<f32, [?, ?]>, y: &tensor<i64, [?]>) -> f32 {
+    return softmax_cross_entropy(lora_apply(x @ m.emb, m.w, l, 2.0), y);
+}
+var ad = lora_new(r, 16, V, 2);
+var lopt = adamw(numel(ad), 0.05, 0.0);
+for s in 0..200 {
+    let g = grad(lora_loss, ad, base, x, next2);
+    var p = flatten(ad);
+    adamw_step(lopt, p, flatten(g));
+    unflatten(ad, p);
+}
+print("lora:", numel(ad), "trained numbers,", numel(base), "frozen; accuracy on +2", accuracy(lora_apply(x @ base.emb, base.w, ad, 2.0), next2), "%");
+
+// 3. QLoRA: the same adapter training on a 4-bit NF4 copy of the base weight.
+let q = nf4_quantize(base.w, 16);
+fn qlora_loss(l: &Lora, m: &Lm, q: &Nf4, x: &tensor<f32, [?, ?]>, y: &tensor<i64, [?]>) -> f32 {
+    return softmax_cross_entropy(qlora_apply(x @ m.emb, q, l, 2.0), y);
+}
+var qad = lora_new(r, 16, V, 2);
+var qopt = adamw(numel(qad), 0.05, 0.0);
+for s in 0..200 {
+    let g = grad(qlora_loss, qad, base, q, x, next2);
+    var p = flatten(qad);
+    adamw_step(qopt, p, flatten(g));
+    unflatten(qad, p);
+}
+print("qlora: base weight", nf4_bytes(q), "bytes instead of", 4 * numel(base.w), "; accuracy on +2", accuracy(qlora_apply(x @ base.emb, q, qad, 2.0), next2), "%");
+
+// 4. Distillation: the LoRA model teaches a 4x smaller student (and the hard labels).
+var teacher = Lm { emb: clone(base.emb), w: clone(base.w) };
+lora_merge(teacher.w, ad, 2.0);
+let tz = logits(teacher, x);
+fn kd_loss(s: &Lm, x: &tensor<f32, [?, ?]>, tz: &tensor<f32, [?, ?]>, y: &tensor<i64, [?]>) -> f32 {
+    return distill_mix(logits(s, x), tz, y, 2.0, 0.5);
+}
+var student = Lm { emb: randn(r, V, 4, 0.5), w: randn(r, 4, V, 0.5) };
+var sopt = adamw(numel(student), 0.05, 0.0);
+for s in 0..300 {
+    let g = grad(kd_loss, student, x, tz, next2);
+    var p = flatten(student);
+    adamw_step(sopt, p, flatten(g));
+    unflatten(student, p);
+}
+print("distill: student", numel(student), "numbers vs teacher", numel(teacher), "; accuracy on +2", accuracy(logits(student, x), next2), "%");
+
+// 5. DPO: prefer "token + 3" (chosen) over "token + 1" (rejected) without a reward model.
+var chosen: tensor<i64, [?]> = zeros(V);
+rule(3, chosen);
+let ref_c = token_logprobs(logits(base, x), chosen);
+let ref_r = token_logprobs(logits(base, x), next1);
+fn dpo_obj(m: &Lm, x: &tensor<f32, [?, ?]>, c: &tensor<i64, [?]>, rj: &tensor<i64, [?]>, rc: &tensor<f32, [?]>, rr: &tensor<f32, [?]>) -> f32 {
+    let z = logits(m, x);
+    return dpo_loss(token_logprobs(z, c), token_logprobs(z, rj), rc, rr, 0.5);
+}
+var policy = Lm { emb: clone(base.emb), w: clone(base.w) };
+var popt = adamw(numel(policy), 0.02, 0.0);
+let before = dpo_obj(policy, x, chosen, next1, ref_c, ref_r);
+let p_before = sum(exp(ref_c)) / V as f32;
+for s in 0..100 {
+    let g = grad(dpo_obj, policy, x, chosen, next1, ref_c, ref_r);
+    var p = flatten(policy);
+    adamw_step(popt, p, flatten(g));
+    unflatten(policy, p);
+}
+let z = logits(policy, x);
+let p_after = sum(exp(token_logprobs(z, chosen))) / V as f32;
+print("dpo: loss", r3(before), "->", r3(dpo_obj(policy, x, chosen, next1, ref_c, ref_r)), "; pairs ranked right", r3(dpo_accuracy(token_logprobs(z, chosen), token_logprobs(z, next1), ref_c, ref_r)), "; P(chosen)", r3(p_before), "->", r3(p_after));
+
+// 6. GRPO: sample 8 continuations of 4 tokens from each prompt; reward = even tokens.
+// Advantages are rewards normalized within each group; no value network.
+const G: i64 = 8;
+const L: i64 = 4;
+fn group_logp(m: &Lm, xs: &tensor<f32, [?, ?]>, ys: &tensor<i64, [?]>) -> tensor<f32, [?]> {
+    let lp = token_logprobs(logits(m, xs), ys);
+    var out: tensor<f32, [?]> = zeros(G);
+    for i in 0..G {
+        for t in 0..L { out[i] = out[i] + lp[i * L + t]; }
+    }
+    return out;
+}
+fn grpo_obj(m: &Lm, xs: &tensor<f32, [?, ?]>, ys: &tensor<i64, [?]>, old: &tensor<f32, [?]>, rf: &tensor<f32, [?]>, adv: &tensor<f32, [?]>) -> f32 {
+    return grpo_loss(group_logp(m, xs, ys), old, rf, adv, 0.2, 0.02);
+}
+// Samples a group from `start`; fills inputs / targets; returns the rewards.
+fn sample_group(m: &Lm, r: &mut Rng, start: i64, inputs: &mut tensor<i64, [?]>, targets: &mut tensor<i64, [?]>) -> tensor<f32, [?]> {
+    var eye: tensor<i64, [?]> = zeros(V);
+    for t in 0..V { eye[t] = t; }
+    let probs = softmax(logits(m, onehot(eye)));
+    var rewards: tensor<f32, [?]> = zeros(G);
+    for i in 0..G {
+        var cur = start;
+        for t in 0..L {
+            let u = rng_f64(r) as f32;
+            var next: i64 = V - 1;
+            var acc: f32 = 0.0;
+            for c in 0..V {
+                acc += probs[cur, c];
+                if u < acc && next == V - 1 { next = c; }
+            }
+            inputs[i * L + t] = cur;
+            targets[i * L + t] = next;
+            if next % 2 == 0 { rewards[i] += 1.0; }
+            cur = next;
+        }
+    }
+    return rewards;
+}
+// Start from an untrained (nearly uniform) policy; it is also the KL reference.
+var agent = Lm { emb: randn(r, V, 16, 0.1), w: randn(r, 16, V, 0.1) };
+let start_policy = Lm { emb: clone(agent.emb), w: clone(agent.w) };
+var gopt = adamw(numel(agent), 0.02, 0.0);
+var inputs: tensor<i64, [?]> = zeros(G * L);
+var targets: tensor<i64, [?]> = zeros(G * L);
+var first: f32 = 0.0;
+var last: f32 = 0.0;
+for it in 0..40 {
+    var total: f32 = 0.0;
+    for start in 0..V {
+        let rewards = sample_group(agent, r, start, inputs, targets);
+        total += sum(rewards);
+        let adv = group_advantages(rewards);
+        let xs = onehot(inputs);
+        let old = group_logp(agent, xs, targets);
+        let rf = group_logp(start_policy, xs, targets);
+        let g = grad(grpo_obj, agent, xs, targets, old, rf, adv);
+        var p = flatten(agent);
+        adamw_step(gopt, p, flatten(g));
+        unflatten(agent, p);
+    }
+    let mean = total / (V * G) as f32;
+    if it == 0 { first = mean; }
+    last = mean;
+}
+print("grpo: mean reward per answer", r3(first), "->", r3(last), "of", L);

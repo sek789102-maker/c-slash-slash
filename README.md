@@ -32,6 +32,10 @@ print("multiples of 7:", regs[0]);
   `@checkpoint`, and `--nan-check` that names the line producing a NaN. Derivatives
   are generated as C// source and compiled like hand-written code
   ([docs/autodiff.md](docs/autodiff.md)).
+- **Training library:** AdamW, Lion, SGD and Muon; nine learning-rate schedules;
+  gradient clipping and accumulation; bf16, f16 (loss scaling) and FP8 (E4M3/E5M2)
+  training; checkpoint save / bit-exact resume; LoRA and QLoRA (4-bit NF4);
+  distillation, DPO and GRPO losses ([docs/training.md](docs/training.md)).
 - **Core language:** `fn` / `inline fn`, `struct`, `&T` / `&mut T`, `if/while/for`,
   `break/continue/return`, `import "file.c2";`, ownership with compile-time
   use-after-move errors (RAII, no GC), pointers, `*volatile` MMIO, `atomic<T>`,
@@ -49,7 +53,7 @@ print("multiples of 7:", regs[0]);
   suggestions; `c2c fmt` formatter; `c2c check`; `c2c interp` (built-in interpreter,
   no C++ compiler needed); an Android app; packages (`c2.toml`, path and git
   dependencies, `c2.lock`); a standard library (`std/math`, `std/random`, `std/stats`,
-  `std/bits`, `std/time`); VS Code and Vim support; `#line` directives and `--debug`
+  `std/bits`, `std/time`, plus the training modules); VS Code and Vim support; `#line` directives and `--debug`
   bounds checks.
 - **Testing:** unit, integration, regression and fuzz tests (including differential
   testing against a reference evaluator), AArch64 and Windows cross-builds in CI, and a

@@ -200,7 +200,7 @@ inline void check_dims(const i64 (&n)[R], const i64 (&want)[R], const char* file
 template <class D, class S, int R>
 inline void copy(View<D, R> dst, View<S, R> src) noexcept {
     if constexpr (R == 1) {
-        for (i64 i = 0; i < dst.n[0]; ++i) dst.d[i * dst.s[0]] = static_cast<D>(src.d[i * src.s[0]]);
+        for (i64 i = 0; i < dst.n[0]; ++i) dst.d[i * dst.s[0]] = cvt<D>(src.d[i * src.s[0]]);
     } else {
         for (i64 i = 0; i < dst.n[0]; ++i) {
             View<D, R - 1> a;

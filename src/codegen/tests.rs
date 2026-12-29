@@ -65,3 +65,13 @@ fn kernels_for_cpu_and_cuda() {
     assert!(cuda.contains("blockIdx.x"), "{cuda}");
     assert!(cuda.contains("<<<"), "{cuda}");
 }
+
+#[test]
+fn casts_wrap_unparenthesized_code_once() {
+    use super::types::convert;
+    use crate::types::Type;
+    assert_eq!(convert(Type::F32, "(a + b)"), "static_cast<float>(a + b)");
+    assert_eq!(convert(Type::F32, "(a) + (b)"), "static_cast<float>((a) + (b))");
+    assert_eq!(convert(Type::F32, r#"(a + g("(")) + (b)"#), r#"static_cast<float>((a + g("(")) + (b))"#);
+    assert_eq!(convert(Type::BF16, "x"), "c2rt::cvt<c2rt::bf16>(x)");
+}

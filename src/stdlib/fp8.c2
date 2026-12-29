@@ -1,0 +1,166 @@
+// std/fp8.c2 — 8-bit floats (OCP FP8): E4M3 (max 448, for weights and activations) and
+// E5M2 (max 57344, for gradients). Rounding is to nearest even; values beyond the range
+// saturate to the largest finite number. Tensors are stored one byte per element with a
+// per-tensor scale. `fp8_e4m3` rounds a tensor through FP8 in the forward pass and its
+// gradient through E5M2 (straight-through): this trains with FP8 numerics on any CPU.
+
+/// Rounds `y >= 0` to the nearest integer, ties to even.
+fn round_even(y: f32) -> i64 {
+    let f = floor(y);
+    let d = y - f;
+    var n = f as i64;
+    if d > 0.5 || (d == 0.5 && n % 2 == 1) {
+        n += 1;
+    }
+    return n;
+}
+
+/// 2^e as f32 (for -126 <= e <= 127).
+fn pow2(e: i64) -> f32 {
+    let f: f32 = from_bits(((e + 127) as u32) << 23);
+    return f;
+}
+
+/// Encodes with `mant` mantissa bits and exponent `bias`; magnitudes of at least `top`
+/// (the largest finite value) saturate to code `max_code`.
+fn fp8_encode(x: f32, mant: i64, bias: i64, top: f32, max_code: u8) -> u8 {
+    let sign = ((to_bits(x) >> 24) & 0x80) as u8;
+    let a: f32 = from_bits(to_bits(x) & 0x7fffffff);
+    if a != a {
+        return sign | 0x7f;
+    }
+    if a >= top {
+        return sign | max_code;
+    }
+    let e = max(((to_bits(a) >> 23) as i64) - 127, 1 - bias);
+    let m = round_even(a / pow2(e - mant));
+    let code = min((e + bias) * (1 << mant) + m - (1 << mant), max_code as i64);
+    return sign | code as u8;
+}
+
+/// Decodes a code with `mant` mantissa bits and exponent `bias` (no NaN handling).
+fn fp8_decode(b: u8, mant: i64, bias: i64) -> f32 {
+    let e = ((b & 0x7f) as i64) >> mant;
+    let m = ((b as i64) & ((1 << mant) - 1)) as f32;
+    var v: f32 = m * pow2(1 - bias - mant);
+    if e > 0 {
+        v = (m + (1 << mant) as f32) * pow2(e - bias - mant);
+    }
+    if (b & 0x80) != 0 {
+        return -v;
+    }
+    return v;
+}
+
+/// f32 -> E4M3 byte (saturating; NaN -> 0x7f).
+fn e4m3_encode(x: f32) -> u8 {
+    return fp8_encode(x, 3, 7, 448.0, 0x7e);
+}
+
+/// E4M3 byte -> f32.
+fn e4m3_decode(b: u8) -> f32 {
+    if (b & 0x7f) == 0x7f {
+        let nan: f32 = from_bits(0x7fc00000);
+        return nan;
+    }
+    return fp8_decode(b, 3, 7);
+}
+
+/// f32 -> E5M2 byte (saturating; NaN -> 0x7f).
+fn e5m2_encode(x: f32) -> u8 {
+    return fp8_encode(x, 2, 15, 57344.0, 0x7b);
+}
+
+/// E5M2 byte -> f32 (0x7c is infinity, 0x7d-0x7f NaN).
+fn e5m2_decode(b: u8) -> f32 {
+    if (b & 0x7f) > 0x7c {
+        let nan: f32 = from_bits(0x7fc00000);
+        return nan;
+    }
+    if (b & 0x7f) == 0x7c {
+        let inf: f32 = from_bits(0x7f800000);
+        if (b & 0x80) != 0 {
+            return -inf;
+        }
+        return inf;
+    }
+    return fp8_decode(b, 2, 15);
+}
+
+/// A matrix stored in FP8: one byte per element, `x = decode(byte) / scale`.
+struct Fp8 {
+    bits: tensor<u8, [?]>,
+    scale: f32,
+    rows: i64,
+    cols: i64,
+    e5m2: bool,
+}
+
+/// The per-tensor scale that maps the largest |x| to the format's maximum.
+fn fp8_scale(x: &tensor<f32, [?, ?]>, e5m2: bool) -> f32 {
+    var amax: f32 = 0.0;
+    for i in 0..shape(x, 0) {
+        for j in 0..shape(x, 1) {
+            amax = max(amax, abs(x[i, j]));
+        }
+    }
+    if amax == 0.0 || amax != amax {
+        return 1.0;
+    }
+    if e5m2 {
+        return 57344.0 / amax;
+    }
+    return 448.0 / amax;
+}
+
+/// Quantizes a matrix to FP8 (E4M3, or E5M2 if `e5m2`) with a per-tensor scale.
+fn fp8_quantize(x: &tensor<f32, [?, ?]>, e5m2: bool) -> Fp8 {
+    let rows = shape(x, 0);
+    let cols = shape(x, 1);
+    let s = fp8_scale(x, e5m2);
+    var q = Fp8 { bits: zeros(rows * cols), scale: s, rows: rows, cols: cols, e5m2: e5m2 };
+    for i in 0..rows {
+        for j in 0..cols {
+            let v = x[i, j] * s;
+            if e5m2 {
+                q.bits[i * cols + j] = e5m2_encode(v);
+            } else {
+                q.bits[i * cols + j] = e4m3_encode(v);
+            }
+        }
+    }
+    return q;
+}
+
+/// The f32 matrix an `Fp8` holds.
+fn fp8_dequantize(q: &Fp8) -> tensor<f32, [?, ?]> {
+    var out: tensor<f32, [?, ?]> = zeros(q.rows, q.cols);
+    let inv = 1.0 / q.scale;
+    for i in 0..q.rows {
+        for j in 0..q.cols {
+            let b = q.bits[i * q.cols + j];
+            if q.e5m2 {
+                out[i, j] = e5m2_decode(b) * inv;
+            } else {
+                out[i, j] = e4m3_decode(b) * inv;
+            }
+        }
+    }
+    return out;
+}
+
+/// `x` rounded through FP8 and back (per-tensor scaled).
+fn fp8_round(x: &tensor<f32, [?, ?]>, e5m2: bool) -> tensor<f32, [?, ?]> {
+    return fp8_dequantize(fp8_quantize(x, e5m2));
+}
+
+/// Backward rule of `fp8_e4m3`: the gradient passes straight through, rounded to E5M2.
+fn fp8_e4m3_grad(x: &tensor<f32, [?, ?]>, g: &tensor<f32, [?, ?]>, dx: &mut tensor<f32, [?, ?]>) {
+    dx += fp8_round(g, true);
+}
+
+/// FP8 training: `x` rounded through E4M3 in the forward pass; its gradient is rounded
+/// through E5M2 (the usual FP8 recipe; matrix products then accumulate in f32).
+@grad(fp8_e4m3_grad) fn fp8_e4m3(x: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    return fp8_round(x, false);
+}

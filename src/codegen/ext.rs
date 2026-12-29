@@ -1,7 +1,7 @@
 //! Code for the v0.6 builtins (value utilities, bytes and files, autodiff tape). The
 //! struct-generic ones rely on the `c2_zip` visitor emitted after each struct.
 
-use super::types::{cpp_type, tensor_parts};
+use super::types::{convert, cpp_type, tensor_parts};
 use super::Gen;
 use crate::ast::Expr;
 use crate::types::Storage;
@@ -21,8 +21,8 @@ impl Gen<'_> {
             "zeros_like" | "clone" | "flatten" => format!("c2rt::{name}({})", self.expr(&args[0])),
             "numel" => format!("c2rt::numel_all({})", self.expr(&args[0])),
             "full_like" => {
-                let elem = cpp_type(tensor_parts(t).0);
-                format!("c2rt::full_like({}, static_cast<{elem}>({}))", self.expr(&args[0]), self.expr(&args[1]))
+                let v = convert(tensor_parts(t).0, &self.expr(&args[1]));
+                format!("c2rt::full_like({}, {v})", self.expr(&args[0]))
             }
             "reshape" => {
                 let (_, rank, _, st) = tensor_parts(t);

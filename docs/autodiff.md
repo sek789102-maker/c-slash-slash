@@ -38,7 +38,7 @@ values again.
 
 Differentiable operations: `+ - * / @` (with broadcasting), unary `-`, `as` casts,
 indexing and slicing, struct and array literals, `exp log sqrt tanh sigmoid sin cos relu
-gelu abs min max fma sum sum(x, axis) transpose reshape softmax layernorm clone full
+gelu abs min max fma sum sum(x, axis) transpose reshape softmax log_softmax layernorm clone full
 full_like flatten`. `step sign round floor ceil zeros zeros_like` have zero derivative.
 Control flow is replayed exactly: `if` records the branch taken, `while` its trip count,
 `for` its bounds.

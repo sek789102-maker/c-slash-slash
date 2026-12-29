@@ -1,0 +1,102 @@
+// std/train.c2 — training loop utilities over flat gradient vectors (`flatten(grads)`):
+// gradient clipping, gradient accumulation, dynamic loss scaling for f16 training,
+// weight averaging. Saving and resuming a run is `save(path, state)` /
+// `load(path, state)` on a struct holding the model, the optimizer and the step.
+
+/// Euclidean norm of a gradient vector (f64 accumulation).
+fn grad_norm(g: &tensor<f32, [?]>) -> f32 {
+    var s: f64 = 0.0;
+    for i in 0..shape(g, 0) {
+        s += g[i] as f64 * g[i] as f64;
+    }
+    return sqrt(s) as f32;
+}
+
+/// Scales `g` so its norm is at most `max_norm`; returns the norm before clipping.
+fn clip_grad_norm(g: &mut tensor<f32, [?]>, max_norm: f32) -> f32 {
+    let n = grad_norm(g);
+    if n > max_norm {
+        g *= max_norm / (n + 1e-6);
+    }
+    return n;
+}
+
+/// Clamps every gradient element to `[-limit, limit]`.
+fn clip_grad_value(g: &mut tensor<f32, [?]>, limit: f32) {
+    for i in 0..shape(g, 0) {
+        g[i] = max(min(g[i], limit), -limit);
+    }
+}
+
+/// True if no element is NaN or infinite.
+fn all_finite(g: &tensor<f32, [?]>) -> bool {
+    for i in 0..shape(g, 0) {
+        if !(g[i] - g[i] == 0.0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Sum of gradients from several micro-batches (a large batch in small memory).
+struct GradAccum {
+    sum: tensor<f32, [?]>,
+    count: i64,
+}
+
+/// An empty accumulator for `n` parameters.
+fn grad_accum(n: i64) -> GradAccum {
+    return GradAccum { sum: zeros(n), count: 0 };
+}
+
+/// Adds one micro-batch gradient.
+fn accum_add(a: &mut GradAccum, g: &tensor<f32, [?]>) {
+    a.sum += g;
+    a.count += 1;
+}
+
+/// The mean of the accumulated gradients; empties the accumulator.
+fn accum_take(a: &mut GradAccum) -> tensor<f32, [?]> {
+    let mean = a.sum / max(a.count, 1) as f32;
+    a.sum = 0.0 * a.sum;
+    a.count = 0;
+    return mean;
+}
+
+/// Dynamic loss scaling for f16 training: multiply the loss by `scale`, then call
+/// `scaler_unscale` on the gradients before the optimizer step.
+struct LossScaler {
+    scale: f32,
+    growth_interval: i64,
+    good_steps: i64,
+    skipped: i64,
+}
+
+/// A loss scaler starting at `init` (65536 is typical); doubles after 2000 good steps.
+fn loss_scaler(init: f32) -> LossScaler {
+    return LossScaler { scale: init, growth_interval: 2000, good_steps: 0, skipped: 0 };
+}
+
+/// Divides `g` by the loss scale. Returns false (skip this step) and halves the scale
+/// if any gradient overflowed; grows the scale after `growth_interval` good steps.
+fn scaler_unscale(s: &mut LossScaler, g: &mut tensor<f32, [?]>) -> bool {
+    if !all_finite(g) {
+        s.scale = max(s.scale * 0.5, 1.0);
+        s.good_steps = 0;
+        s.skipped += 1;
+        return false;
+    }
+    g *= 1.0 / s.scale;
+    s.good_steps += 1;
+    if s.good_steps >= s.growth_interval {
+        s.scale *= 2.0;
+        s.good_steps = 0;
+    }
+    return true;
+}
+
+/// Exponential moving average of parameters: `avg = decay * avg + (1 - decay) * p`
+/// (weight averaging for evaluation, diffusion models, teachers in distillation).
+fn ema_update(avg: &mut tensor<f32, [?]>, p: &tensor<f32, [?]>, decay: f32) {
+    avg = decay * avg + (1.0 - decay) * p;
+}

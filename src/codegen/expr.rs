@@ -1,7 +1,7 @@
 //! Scalar expressions, element access, calls and builtins. Tensor-valued expressions are
 //! delegated to `tensor.rs` / `kernels.rs`.
 
-use super::types::{cpp_type, fixed, float_literal, int_literal, math_call, needs_narrowing, tensor_parts};
+use super::types::{convert, cpp_type, fixed, float_literal, int_literal, math_call, needs_narrowing, tensor_parts};
 use super::{field_name, fn_name, var_name, Gen};
 use crate::ast::{Expr, ExprKind, IndexArg, UnOp};
 use crate::types::{Storage, Type};
@@ -29,14 +29,14 @@ impl Gen<'_> {
                 let (a, b) = (self.expr(l), self.expr(r));
                 if *op == crate::ast::BinOp::Rem && t.is_float() {
                     return if t.is_half() {
-                        format!("static_cast<{}>(std::fmod(static_cast<float>({a}), static_cast<float>({b})))", cpp_type(t))
+                        convert(t, &format!("std::fmod(static_cast<float>({a}), static_cast<float>({b}))"))
                     } else {
                         format!("std::fmod({a}, {b})")
                     };
                 }
                 let code = format!("({a} {} {b})", op.symbol());
                 if needs_narrowing(t) && !op.is_comparison() {
-                    format!("static_cast<{}>{code}", cpp_type(t))
+                    convert(t, &code)
                 } else {
                     code
                 }
@@ -47,7 +47,7 @@ impl Gen<'_> {
                 if from.as_ptr().is_some() || t.as_ptr().is_some() {
                     format!("(({})({code}))", cpp_type(t))
                 } else {
-                    format!("static_cast<{}>({code})", cpp_type(t))
+                    convert(t, &code)
                 }
             }
         }
@@ -61,7 +61,7 @@ impl Gen<'_> {
         }
         let code = self.expr(inner);
         match op {
-            UnOp::Neg if needs_narrowing(t) => format!("static_cast<{}>(-{code})", cpp_type(t)),
+            UnOp::Neg if needs_narrowing(t) => convert(t, &format!("-{code}")),
             UnOp::Neg => format!("(-{code})"),
             UnOp::Not => format!("(!{code})"),
             UnOp::BitNot => format!("static_cast<{}>(~{code})", cpp_type(t)),
@@ -159,8 +159,12 @@ impl Gen<'_> {
                     let c = self.expr(a);
                     if inner.is_tensor() {
                         format!("c2rt::view({c})")
-                    } else {
+                    } else if crate::ir::is_place(a) {
                         c
+                    } else {
+                        // A temporary (e.g. a struct a call returned) lives until the
+                        // end of the full expression, so it can be borrowed.
+                        format!("c2rt::lv({c})")
                     }
                 } else {
                     self.convert(a, p)
@@ -202,10 +206,7 @@ impl Gen<'_> {
                 let (x, y, z) = (arg(self, 0), arg(self, 1), arg(self, 2));
                 match t {
                     Type::F64 | Type::F32 => format!("std::fma({x}, {y}, {z})"),
-                    t if t.is_half() => format!(
-                        "static_cast<{}>(std::fma(static_cast<float>({x}), static_cast<float>({y}), static_cast<float>({z})))",
-                        cpp_type(t)
-                    ),
+                    t if t.is_half() => convert(t, &format!("std::fma(static_cast<float>({x}), static_cast<float>({y}), static_cast<float>({z}))")),
                     _ => format!("({x} * {y} + {z})"),
                 }
             }

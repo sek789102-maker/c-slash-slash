@@ -102,11 +102,50 @@ pub fn float_literal(v: f64, ty: Type) -> String {
     }
 }
 
+/// `code` converted to scalar type `t`. Conversions to bf16 go through `c2rt::cvt`, which
+/// rounds in integer arithmetic (identical to the interpreter, and immune to Clang 18
+/// crashing on vectorized AVX-512 bf16 conversions).
+pub fn convert(t: Type, code: &str) -> String {
+    let f = if t == Type::BF16 { "c2rt::cvt<c2rt::bf16>".to_string() } else { format!("static_cast<{}>", cpp_type(t)) };
+    if parenthesized(code) {
+        format!("{f}{code}")
+    } else {
+        format!("{f}({code})")
+    }
+}
+
+/// True if `code` is one parenthesized expression, `( ... )`.
+fn parenthesized(code: &str) -> bool {
+    let b = code.as_bytes();
+    if b.first() != Some(&b'(') || b.last() != Some(&b')') {
+        return false;
+    }
+    let (mut depth, mut quoted, mut escaped) = (0, false, false);
+    for (i, c) in b.iter().enumerate() {
+        if quoted {
+            (quoted, escaped) = (escaped || *c != b'"', !escaped && *c == b'\\');
+            continue;
+        }
+        match c {
+            b'"' => quoted = true,
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 && i + 1 < b.len() {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 /// A unary math builtin applied to `arg` of scalar type `t`.
 pub fn math_call(name: &str, t: Type, arg: &str) -> String {
     match name {
         "relu" | "gelu" | "sigmoid" | "step" | "sign" | "gelu_grad" => format!("c2rt::{name}({arg})"),
-        _ if t.is_half() => format!("static_cast<{}>(std::{name}(static_cast<float>({arg})))", cpp_type(t)),
+        _ if t.is_half() => convert(t, &format!("std::{name}(static_cast<float>({arg}))")),
         _ => format!("std::{name}({arg})"),
     }
 }
