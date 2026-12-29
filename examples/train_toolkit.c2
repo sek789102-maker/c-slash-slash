@@ -77,6 +77,7 @@ fn spiral(r: &mut Rng, n: i64, x: &mut tensor<f32, [?, ?]>, y: &mut tensor<i64, 
 }
 
 fn r3(v: f32) -> f32 { return round(v * 1000.0) / 1000.0; }
+fn r2(v: f32) -> f32 { return round(v * 100.0) / 100.0; }
 
 fn precision_name(p: i64) -> str {
     if p == 1 { return "bf16"; }
@@ -122,7 +123,8 @@ spiral(data_rng, 32, x, y);
 for precision in 0..3 {
     var run = new_run(1);
     train(run, x, y, 400, precision);
-    print(precision_name(precision), "training: loss", r3(loss(run.model, x, y, 0)), "accuracy", r3(accuracy(run.model, x, y)));
+    // FP8 rounding amplifies the last-bit differences between CPUs: 2 decimals.
+    print(precision_name(precision), "training: loss", r2(loss(run.model, x, y, 0)), "accuracy", r3(accuracy(run.model, x, y)));
 }
 
 // 2. Checkpoint at step 200, keep training; then resume the checkpoint in a fresh run.

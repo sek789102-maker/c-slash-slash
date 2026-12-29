@@ -41,9 +41,11 @@
   now rounds in integer arithmetic (same result as the interpreter on every CPU).
 - Fix: a struct returned by a call could not be passed straight to a `&` parameter.
 - Fix: `abs(-0.0)` returned `-0.0`.
-- Fix (Windows): compiled programs using the thread pool crashed with an access violation
-  when an older `msvcp140.dll` came first on `PATH` (Visual Studio 2026 / MSVC STL
-  17.10+ `std::mutex` layout); built with `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR`.
+- Fix (Windows): programs using matrix multiplication crashed with an access violation
+  when built by MinGW GCC 15, which uses native Windows TLS: the runtime no longer has
+  `thread_local` objects with destructors (GEMM buffers live in per-thread slots of a
+  static array; the autodiff tape keeps trivial thread-local pointers into storage freed at
+  exit).
 
 ## v0.5.1
 

@@ -61,8 +61,22 @@ struct Scratch {
         }
         return p;
     }
-    ~Scratch() { free_bytes(p); }
+    ~Scratch() {
+        if (p) free_bytes(p);
+    }
 };
+
+/// Packing buffers reused across calls, one per thread. Not thread_local objects: those
+/// with destructors crash at thread exit with MinGW GCC 15 (native Windows TLS). Each
+/// thread claims a slot once through a trivial thread_local index.
+inline constexpr int GEMM_SLOTS = 256;
+inline Scratch gemm_slots[GEMM_SLOTS];
+inline int gemm_slot() noexcept {
+    static std::atomic<int> next{0};
+    thread_local int slot = -1;
+    if (slot < 0) slot = next.fetch_add(1, std::memory_order_relaxed);
+    return slot;
+}
 
 /// Packs rows [r0, r0+rows) of A (all K columns) into MR-tall panels, zero padded.
 template <class Acc, class TA>
@@ -125,7 +139,9 @@ inline void gemm(View<TA, 2> A, View<TB, 2> B, Epi&& epi, const char* file, int 
     while (big && jobs_for(MC, NC) < want && MC > MR) MC /= 2;
     const i64 mblocks = (M + MC - 1) / MC, nblocks = (N + NC - 1) / NC;
     auto job = [&](unsigned jid) {
-        thread_local Scratch scratch;
+        const int slot = gemm_slot();
+        Scratch spill;  // only past GEMM_SLOTS threads
+        Scratch& scratch = slot < GEMM_SLOTS ? gemm_slots[slot] : spill;
         const i64 mb = static_cast<i64>(jid) / nblocks, nb = static_cast<i64>(jid) % nblocks;
         const i64 r0 = mb * MC, rows = M - r0 < MC ? M - r0 : MC;
         const i64 rows_pad = (rows + MR - 1) / MR * MR;

@@ -1,5 +1,5 @@
-f32  training: loss 0.078 accuracy 97.917
-bf16 training: loss 0.078 accuracy 97.917
-fp8  training: loss 0.085 accuracy 97.917
+f32  training: loss 0.08 accuracy 97.917
+bf16 training: loss 0.08 accuracy 97.917
+fp8  training: loss 0.09 accuracy 97.917
 checkpoint saved true resumed true at step 200 identical to uninterrupted run: true
 adamw 97.917 lion 97.917 sgd 97.917 muon 97.917

@@ -273,20 +273,44 @@ inline void print_text(const X& x) noexcept {
 }
 
 // ---- autodiff tape: one LIFO stack per value type ---------------------------------------
+// Only trivial thread_locals: ones with destructors crash at thread exit with MinGW GCC 15
+// (native Windows TLS). Each thread's stacks are owned by a process-wide list instead.
+struct TapeHeap {
+    std::mutex m;
+    std::vector<std::pair<void*, void (*)(void*)>> items;
+    ~TapeHeap() {
+        for (auto& it : items) it.second(it.first);
+    }
+};
+inline TapeHeap& tape_heap() {
+    static TapeHeap h;
+    return h;
+}
+template <class X>
+inline X* tape_new() {
+    X* x = new X();
+    TapeHeap& h = tape_heap();
+    std::lock_guard<std::mutex> lk(h.m);
+    h.items.emplace_back(x, +[](void* p) { delete static_cast<X*>(p); });
+    return x;
+}
 inline i64& tape_count() noexcept {
     static thread_local i64 n = 0;
     return n;
 }
 inline std::vector<void (*)()>& tape_clears() noexcept {
-    static thread_local std::vector<void (*)()> v;
-    return v;
+    static thread_local std::vector<void (*)()>* v = nullptr;
+    if (!v) v = tape_new<std::vector<void (*)()>>();
+    return *v;
 }
 template <class T>
 inline std::vector<T>& tape() noexcept {
-    static thread_local std::vector<T> t;
-    static thread_local bool registered = (tape_clears().push_back(+[] { tape<T>().clear(); }), true);
-    (void)registered;
-    return t;
+    static thread_local std::vector<T>* t = nullptr;
+    if (!t) {
+        t = tape_new<std::vector<T>>();
+        tape_clears().push_back(+[] { tape<T>().clear(); });
+    }
+    return *t;
 }
 template <class T>
 inline void tape_push(T v) noexcept {

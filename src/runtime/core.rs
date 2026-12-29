@@ -1,12 +1,6 @@
 //! Core runtime: includes, printing, half-precision helpers, checks, timing, MMIO sim.
 
 pub const CORE: &str = r#"
-#if defined(_WIN32) && !defined(_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
-// MSVC STL 17.10+ made std::mutex's constructor constexpr; such programs crash with an
-// access violation in mutex::lock when an older msvcp140.dll is found first on PATH
-// (common on CI machines). This keeps the layout every msvcp140.dll understands.
-#define _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR
-#endif
 #include <cstdlib>
 #include <algorithm>
 #include <bit>
