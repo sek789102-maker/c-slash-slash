@@ -1,0 +1,50 @@
+// Gradients through matmul, broadcasting, tanh, layernorm, softmax, sigmoid, exp,
+// relu, gelu and element loops, checked against central differences (`gradcheck`).
+// expect: -0.0 0.0248 -2e-04 0.4157 -0.4157
+// expect: true
+// expect: 0.6114 0.8456 true 0.9067
+// expect: 5.0463 true
+struct Mlp {
+    w1: tensor<f32, [3, 4]>,
+    b1: tensor<f32, [4]>,
+    w2: tensor<f32, [4, 2]>,
+    g: tensor<f32, [2]>,
+    beta: tensor<f32, [2]>,
+}
+fn loss(m: &Mlp, x: &tensor<f32, [?, 3]>, y: &tensor<f32, [?, 2]>) -> f32 {
+    let h = tanh(x @ m.w1 + m.b1);
+    let o = layernorm(h @ m.w2, m.g, m.beta);
+    let p = softmax(o);
+    let d = p - y;
+    return sum(d * d) + 0.1 * sum(sigmoid(m.b1));
+}
+fn vecf(v: &tensor<f32, [?]>, s: f32) -> f32 {
+    var acc: f32 = 0.0;
+    for i in 0..shape(v, 0) {
+        acc = acc + exp(v[i] * s) / (1.0 + v[i] * v[i]);
+    }
+    return acc + sum(relu(v) * gelu(v)) * s;
+}
+fn r4(x: f32) -> f32 { return round(x * 10000.0) / 10000.0; }
+
+var m: Mlp;
+let a: tensor<f32, [12]> = [0.1, -0.2, 0.3, 0.4, -0.5, 0.6, 0.7, -0.8, 0.9, 0.15, -0.25, 0.35];
+m.w1 = reshape(a, 3, 4);
+let b1: tensor<f32, [4]> = [0.05, -0.1, 0.2, 0.0];
+m.b1 = b1;
+m.w2 = reshape(a[2..10], 4, 2);
+let gg: tensor<f32, [2]> = [1.0, 1.5];
+let bb: tensor<f32, [2]> = [0.1, -0.1];
+m.g = gg;
+m.beta = bb;
+let x: tensor<f32, [?, 3]> = reshape(clone(a[0..9]), 3, 3);
+let y: tensor<f32, [?, 2]> = reshape(clone(a[3..9]), 3, 2);
+let gm = grad(loss, m, x, y);
+print(r4(gm.w1[0, 0]), r4(gm.b1[1]), r4(gm.w2[3, 1]), r4(gm.g[0]), r4(gm.beta[1]));
+print(gradcheck(loss, m, x, y) < 0.01);
+let v: tensor<f32, [?]> = clone(a[0..5]);
+let gv = grad(vecf, v, 0.7);
+print(r4(gv[0]), r4(gv[4]), gradcheck(vecf, v, 0.7) < 0.01, r4(grad(vecf, v, 0.7)[1]));
+var g2: Mlp = zeros_like(m);
+let l = value_and_grad(loss, m, x, y, g2);
+print(r4(l), g2.w2[3, 1] == gm.w2[3, 1]);

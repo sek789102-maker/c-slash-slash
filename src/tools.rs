@@ -153,9 +153,10 @@ pub fn cmd_check(args: &[String]) -> i32 {
             Err(e) => return report(&format!("error: usage: c2c check <file.c2> ({})", e.trim_start_matches("error: "))),
         },
     };
-    let checked = c2c::driver::load(&file).and_then(|(mut program, sources)| c2c::sema::check_program(&mut program).map_err(|e| e.render(&sources)));
+    let checked = c2c::driver::load(&file)
+        .and_then(|(mut program, mut sources)| c2c::ad::analyze(&mut program, &mut sources).map_err(|e| e.render(&sources)));
     match checked {
-        Ok(()) => 0,
+        Ok(_) => 0,
         Err(e) => report(&e),
     }
 }
@@ -170,15 +171,16 @@ pub fn cmd_interp(args: &[String]) -> i32 {
             Err(e) => return report(&format!("error: usage: c2c interp <file.c2> ({})", e.trim_start_matches("error: "))),
         },
     };
-    let loaded = c2c::driver::load(&file).and_then(|(mut program, sources)| {
-        c2c::sema::check_program(&mut program).map_err(|e| e.render(&sources))?;
+    let loaded = c2c::driver::load(&file).and_then(|(mut program, mut sources)| {
+        c2c::ad::analyze(&mut program, &mut sources).map_err(|e| e.render(&sources))?;
         Ok((program, sources))
     });
     let (program, sources) = match loaded {
         Ok(p) => p,
         Err(e) => return report(&e),
     };
-    let outcome = c2c::interp::run_program(&program, &sources, &c2c::interp::Options::default());
+    let opts = c2c::interp::Options { nan_check: args.iter().any(|a| a == "--nan-check"), ..Default::default() };
+    let outcome = c2c::interp::run_program(&program, &sources, &opts);
     use std::io::Write;
     let _ = std::io::stdout().write_all(outcome.stdout.as_bytes());
     let _ = std::io::stdout().flush();

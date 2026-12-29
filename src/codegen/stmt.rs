@@ -25,8 +25,19 @@ impl Gen<'_> {
     fn stmt(&mut self, s: &Stmt) {
         self.line_directive(s.span());
         match s {
-            Stmt::Decl { name, resolved, init, .. } => self.decl(name, resolved.unwrap(), init.as_ref()),
-            Stmt::Assign { target, op, value, span } => self.assign(target, *op, value, *span),
+            Stmt::Decl { name, resolved, init, span, .. } => {
+                self.decl(name, resolved.unwrap(), init.as_ref());
+                if init.is_some() {
+                    self.nan_check(&var_name(name), resolved.unwrap(), &crate::ad::remap::describe(name), *span);
+                }
+            }
+            Stmt::Assign { target, op, value, span } => {
+                self.assign(target, *op, value, *span);
+                if self.opts.nan_check {
+                    let place = self.expr(target);
+                    self.nan_check(&place, target.ty(), &crate::ad::remap::describe(&crate::ad::print::expr(target)), *span);
+                }
+            }
             Stmt::Expr(e) => {
                 let code = self.expr(e);
                 self.line(&format!("{code};"));
@@ -56,6 +67,22 @@ impl Gen<'_> {
             },
             Stmt::Block(b, _) => self.nested("", b),
             Stmt::Launch { kernel, grid, block, args, span } => self.launch(kernel, grid, block, args, *span),
+        }
+    }
+
+    /// `--nan-check`: fail at this line if the stored value holds a NaN or infinity.
+    fn nan_check(&mut self, place: &str, t: Type, what: &str, span: crate::token::Span) {
+        if self.opts.nan_check && !self.in_kernel && self.holds_floats(t) {
+            let loc = self.loc(span);
+            self.line(&format!("c2rt::nan_check({place}, {loc}, {});", c_string(what)));
+        }
+    }
+
+    fn holds_floats(&self, t: Type) -> bool {
+        match t.kind() {
+            crate::types::Kind::Tensor { elem, .. } => elem.is_float(),
+            crate::types::Kind::Struct(n) => self.structs.get(&n).is_some_and(|fs| fs.iter().any(|(_, f)| self.holds_floats(*f))),
+            _ => t.is_float(),
         }
     }
 

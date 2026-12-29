@@ -1,0 +1,12 @@
+// `--nan-check` stops at the first NaN or infinity and names the line that stored it.
+// flags: --nan-check
+// expect-error: nan_check.c2:6
+// expect-error: NaN or infinity in `y` (element 2)
+fn f(x: tensor<f32, [?]>) -> f32 {
+    let y = log(x - 1.0);
+    return sum(y);
+}
+var x: tensor<f32, [?]> = full(2.0, 4);
+print(f(clone(x)));
+x[2] = 0.5;
+print(grad(f, x)[0]);

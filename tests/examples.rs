@@ -49,6 +49,13 @@ fn stdlib_tour() {
 }
 
 #[test]
+fn autodiff_training_and_newton() {
+    check("autodiff", &[]);
+    check("autodiff", &["--debug"]);
+    check("autodiff", &["--nan-check"]);
+}
+
+#[test]
 fn gpu_saxpy_emulated() {
     check("gpu_saxpy", &[]);
     check("gpu_saxpy", &["--debug"]);

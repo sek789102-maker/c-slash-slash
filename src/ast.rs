@@ -231,6 +231,10 @@ pub struct FnDecl {
     pub inline: bool,
     /// `@kernel fn` — a GPU kernel, launched with `launch`.
     pub kernel: bool,
+    /// `@grad(rule) fn` — reverse-mode derivative supplied by function `rule`.
+    pub grad_rule: Option<(String, Span)>,
+    /// `@checkpoint fn` — recomputed in the reverse sweep instead of taped.
+    pub checkpoint: bool,
     pub span: Span,
 }
 

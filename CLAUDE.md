@@ -28,11 +28,15 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
    (atomics are exempt). All parallel backends must give identical results.
 9. `cargo test` and `cargo clippy --all-targets` must be clean before every commit.
 
-## Architecture (v0.5)
+## Architecture (v0.6)
 
 ```
- main.c2 + imports ─► Lexer ─► Parser ─► AST ─► Sema ─► typed AST
-                       (driver: module loader, source map)        │
+ main.c2 + imports ─► Lexer ─► Parser ─► AST ─► Sema ─► typed AST ◄──────────────┐
+                       (driver: module loader, source map)        │                │
+                                         grad/hvp/... requests ───┴─► Autodiff ────┘
+                                         (src/ad: derivative functions as C// source,
+                                          parsed, merged and re-checked; ad::analyze)
+                                                                   │
                                                                    ├─ scalar code ─────────┐
                                                                    └─ tensor expressions   │
                                                                        ─► C// IR (graph)    │
@@ -49,6 +53,7 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
 | `src/lib.rs`       | The compiler as a library (used by the CLI, tests and fuzzers); `check_source` |
 | `src/main.rs`      | CLI (`build / run / emit`, flags; dispatches tool commands)           |
 | `src/tools.rs`     | CLI developer tools: `fmt`, `check`, `interp`, `new`, `fetch`, `update`, package builds |
+| `src/ad/`          | Automatic differentiation: after sema, `analyze` generates derivative functions as C// source (`print.rs` typed AST → text, `prep.rs` checks/normalization/activity, `rev.rs` forward+reverse sweeps over a typed tape, `adjoint.rs` VJP rules, `jvp.rs`/`tangent.rs` forward mode, `wrap.rs` grad/hvp/... wrappers, `@grad`, `@checkpoint`, `remap.rs` spans back to user code), parses and re-checks until all requests are served |
 | `src/interp/`      | Tree-walking interpreter over the typed AST (same output as compiled code); `c2c interp`, Android app |
 | `src/jni.rs`       | JNI entry points of the Android app (raw JNI table, no crates); bundled examples |
 | `src/driver.rs`    | Module loading (`import`), pipeline, host compiler & backend choice, `-march/-mcpu=native` probe |

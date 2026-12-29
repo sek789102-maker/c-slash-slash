@@ -8,12 +8,13 @@ syn keyword c2Function    fn nextgroup=c2FuncName skipwhite
 syn keyword c2Boolean     true false
 syn keyword c2Type        i8 i16 i32 i64 u8 u16 u32 u64 f16 bf16 f32 f64 bool str int8
 syn keyword c2Type        tensor vec atomic device
-syn keyword c2Builtin     print sqrt exp log tanh sin cos round floor ceil sigmoid relu
-syn keyword c2Builtin     gelu step sign gelu_grad now threads abs min max fma exit cstr
-syn keyword c2Builtin     mmio_sim atomic_load atomic_store atomic_add atomic_sub atomic_cas device_alloc to_device to_host global_id thread_id block_id
-syn keyword c2Builtin     block_dim grid_dim zeros_like clone full_like reshape numel flatten unflatten resize bytes read_file
-syn keyword c2Builtin     write_file print_text to_bits from_bits __tape_push __tape_pop __tape_len __tape_clear zeros full shape transpose
-syn keyword c2Builtin     softmax layernorm sum save load vload vstore splat hsum
+syn keyword c2Builtin     print grad value_and_grad hvp jvp gradcheck sqrt exp log tanh sin cos
+syn keyword c2Builtin     round floor ceil sigmoid relu gelu step sign gelu_grad now threads abs
+syn keyword c2Builtin     min max fma exit cstr mmio_sim atomic_load atomic_store atomic_add atomic_sub atomic_cas device_alloc
+syn keyword c2Builtin     to_device to_host global_id thread_id block_id block_dim grid_dim zeros_like clone full_like reshape numel
+syn keyword c2Builtin     flatten unflatten resize bytes read_file write_file print_text to_bits from_bits __tape_push __tape_pop __tape_len
+syn keyword c2Builtin     __tape_clear zeros full shape transpose softmax layernorm sum save load vload vstore
+syn keyword c2Builtin     splat hsum
 syn match   c2FuncName    "\h\w*" contained
 syn match   c2TypeName    "\h\w*" contained
 syn match   c2UserType    "\<[A-Z]\w*\>"
@@ -23,7 +24,7 @@ syn match   c2Number      "\<0[bB][01_]\+\>"
 syn match   c2Float       "\<\d[0-9_]*\.\d[0-9_]*\([eE][+-]\=\d\+\)\=\>"
 syn match   c2Float       "\<\d[0-9_]*[eE][+-]\=\d\+\>"
 syn match   c2Operator    "->\|\.\.\|[-+*/%&|^~!<>=?@]"
-syn match   c2Attribute   "@\s*kernel\>"   " after c2Operator so it wins at `@`
+syn match   c2Attribute   "@\s*\(kernel\|grad\|checkpoint\)\>"   " after c2Operator so it wins at `@`
 syn match   c2Escape      "\\[ntr0\"\\]" contained
 syn region  c2String      start=+"+ skip=+\\"+ end=+"+ contains=c2Escape
 syn keyword c2Todo        TODO FIXME XXX NOTE contained

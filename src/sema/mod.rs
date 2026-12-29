@@ -6,6 +6,7 @@
 //! structs, consts), `stmt.rs`, `expr.rs`, `place.rs` (lvalues, moves), `call.rs`
 //! (functions and builtins), `tensor.rs` (indexing, slicing, tensor algebra).
 
+mod ad;
 mod call;
 mod expr;
 mod ext;
@@ -17,6 +18,7 @@ mod tensor_ops;
 #[cfg(test)]
 mod tests;
 
+pub use ad::{ref_to, wrapper_name, wrapper_param, AD_BUILTINS};
 pub use call::{builtin_names, UNARY_MATH};
 pub use ext::{bits_type, owned, EXT_BUILTINS};
 

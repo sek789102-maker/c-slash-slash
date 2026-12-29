@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.6.0 (in progress) — AI stack
+
+### Automatic differentiation
+- `grad(f, x, ...)`: reverse-mode gradients of whole C// functions — loops, `if`, early
+  returns, structs, tensors, calls into other functions, `&mut` parameters. Derivative
+  functions are generated as C// source (`c2c emit --grad`), type-checked and compiled
+  like the rest of the program; the interpreter runs them too.
+- `value_and_grad`, `hvp` (Hessian-vector products, forward-over-reverse), `jvp`
+  (forward mode), `gradcheck` (central differences).
+- `@grad(rule) fn`: custom derivative rules. `@checkpoint fn`: recomputed in the
+  backward pass instead of storing intermediates.
+- `--nan-check` (`c2c run` and `c2c interp`): stops at the first NaN or infinity with the
+  `.c2` line that stored it, also inside generated derivative code.
+
+### Language and runtime
+- New builtins: `zeros_like`, `clone`, `full_like`, `reshape`, `numel`, `flatten`,
+  `unflatten`, `resize`, `bytes`, `read_file`, `write_file`, `print_text`, `to_bits`,
+  `from_bits`, `step`, `sign`, `gelu_grad`; `save` / `load` of whole structs
+  (checkpoints); tensors up to rank 5.
+- Fix: `-t` of a fixed-size tensor failed to compile.
+
 ## v0.5.1
 
 - New showcase example `god_mode.c2` (Mandelbrot fractal, a neural network trained with

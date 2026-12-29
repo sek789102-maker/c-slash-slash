@@ -24,8 +24,14 @@ regs[0] = atomic_load(hits) as u32;
 print("multiples of 7:", regs[0]);
 ```
 
-## Features (v0.5)
+## Features (v0.6)
 
+- **Automatic differentiation:** `grad(f, x, ...)` over whole programs (loops, branches,
+  structs, calls), `value_and_grad`, Hessian-vector products `hvp`, forward-mode `jvp`,
+  `gradcheck` against central differences, custom rules `@grad(rule)`, memory-saving
+  `@checkpoint`, and `--nan-check` that names the line producing a NaN. Derivatives
+  are generated as C// source and compiled like hand-written code
+  ([docs/autodiff.md](docs/autodiff.md)).
 - **Core language:** `fn` / `inline fn`, `struct`, `&T` / `&mut T`, `if/while/for`,
   `break/continue/return`, `import "file.c2";`, ownership with compile-time
   use-after-move errors (RAII, no GC), pointers, `*volatile` MMIO, `atomic<T>`,

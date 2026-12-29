@@ -58,11 +58,13 @@ pub struct Options {
     pub cancel: Option<Arc<AtomicBool>>,
     /// In-memory files that the program may `import` (relative paths).
     pub files: Vec<(String, String)>,
+    /// Stop at the first NaN / infinity stored by a declaration or assignment.
+    pub nan_check: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { tmp_dir: None, max_output: 16 << 20, cancel: None, files: Vec::new() }
+        Options { tmp_dir: None, max_output: 16 << 20, cancel: None, files: Vec::new(), nan_check: false }
     }
 }
 
@@ -77,8 +79,8 @@ pub struct Outcome {
 
 /// Type-checks and runs one in-memory program.
 pub fn run_source(name: &str, text: &str, opts: &Options) -> Outcome {
-    let loaded = crate::driver::load_text(name, text, &opts.files).and_then(|(mut p, s)| {
-        crate::sema::check_program(&mut p).map_err(|e| e.render(&s))?;
+    let loaded = crate::driver::load_text(name, text, &opts.files).and_then(|(mut p, mut s)| {
+        crate::ad::analyze(&mut p, &mut s).map_err(|e| e.render(&s))?;
         Ok((p, s))
     });
     match loaded {
@@ -117,6 +119,32 @@ fn run_here(program: &Program, sources: &SourceMap, opts: &Options) -> Outcome {
         }
     };
     Outcome { stdout: String::from_utf8_lossy(&it.out).into_owned(), error, exit_code }
+}
+
+/// `--nan-check`: the first non-finite float in `v` (counting float leaves in order).
+fn nan_scan(v: &Value, what: &str) -> R<()> {
+    fn scan(v: &Value, k: &mut usize) -> Option<usize> {
+        match v {
+            Value::S(value::Scalar::F(x)) => {
+                *k += 1;
+                (!x.is_finite()).then_some(*k - 1)
+            }
+            Value::T(t) => t.to_vec().iter().find_map(|s| match s {
+                value::Scalar::F(x) => {
+                    *k += 1;
+                    (!x.is_finite()).then_some(*k - 1)
+                }
+                _ => None,
+            }),
+            Value::Struct(fs) => fs.iter().find_map(|f| scan(f, k)),
+            _ => None,
+        }
+    }
+    match scan(v, &mut 0) {
+        Some(at) if matches!(v, Value::T(_) | Value::Struct(_)) => fail(format!("NaN or infinity in {what} (element {at})")),
+        Some(_) => fail(format!("NaN or infinity in {what}")),
+        None => Ok(()),
+    }
 }
 
 /// How a statement finished.
@@ -230,9 +258,18 @@ impl<'p> Interp<'p> {
                     Some(e) => self.init_value(t, e)?,
                     None => self.zero(t),
                 };
+                if self.opts.nan_check && init.is_some() {
+                    nan_scan(&v, &crate::ad::remap::describe(name))?;
+                }
                 self.env.push((name.as_str(), cell(v)));
             }
-            Stmt::Assign { target, op, value, .. } => self.assign(target, *op, value)?,
+            Stmt::Assign { target, op, value, .. } => {
+                self.assign(target, *op, value)?;
+                if self.opts.nan_check && !matches!(target.ty().kind(), crate::types::Kind::Ptr { .. }) {
+                    let v = self.eval(target)?;
+                    nan_scan(&v, &crate::ad::remap::describe(&crate::ad::print::expr(target)))?;
+                }
+            }
             Stmt::Expr(e) => {
                 self.eval(e)?;
             }

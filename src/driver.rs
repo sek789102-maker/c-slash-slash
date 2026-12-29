@@ -95,15 +95,22 @@ pub fn merge(modules: Vec<Module>) -> Program {
 
 /// Front end + code generation. Errors are rendered diagnostics.
 pub fn compile_to_cpp(input: &Path, opts: &Options) -> Result<String, String> {
-    let (mut program, sources) = load(input)?;
-    crate::sema::check_program(&mut program).map_err(|e| e.render(&sources))?;
+    let (mut program, mut sources) = load(input)?;
+    crate::ad::analyze(&mut program, &mut sources).map_err(|e| e.render(&sources))?;
     Ok(codegen::generate(&program, &sources, opts))
+}
+
+/// The derivative functions generated for `grad`, `hvp`, ... (`c2c emit --grad`).
+pub fn describe_grad(input: &Path) -> Result<String, String> {
+    let (mut program, mut sources) = load(input)?;
+    let text = crate::ad::analyze(&mut program, &mut sources).map_err(|e| e.render(&sources))?;
+    Ok(if text.is_empty() { "// this program uses no automatic differentiation\n".into() } else { text })
 }
 
 /// The fusion plan of every tensor expression (`c2c emit --ir`).
 pub fn describe_ir(input: &Path) -> Result<String, String> {
-    let (mut program, sources) = load(input)?;
-    crate::sema::check_program(&mut program).map_err(|e| e.render(&sources))?;
+    let (mut program, mut sources) = load(input)?;
+    crate::ad::analyze(&mut program, &mut sources).map_err(|e| e.render(&sources))?;
     let mut out = String::new();
     let mut visit = |e: &crate::ast::Expr| {
         let g = crate::ir::lower(e);

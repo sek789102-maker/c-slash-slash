@@ -31,6 +31,8 @@ pub struct Options {
     pub cuda: bool,
     /// Emit `#line` directives mapping back to the `.c2` sources.
     pub line_directives: bool,
+    /// Check every stored float for NaN / infinity (`--nan-check`).
+    pub nan_check: bool,
 }
 
 /// Signature information codegen needs at call sites.

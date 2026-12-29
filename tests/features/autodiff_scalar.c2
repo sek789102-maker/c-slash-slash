@@ -1,0 +1,68 @@
+// Reverse-mode `grad` through loops, branches, early returns, nested calls,
+// `&mut` parameters, struct parameters, custom rules and checkpointing.
+// expect: 6.0
+// expect: 18.0 5.0
+// expect: 26.0
+// expect: 5.1875 -4.875 1.46875 true
+// expect: 100.0 6.0
+// expect: true true
+// expect: 6.75 3.375
+fn sq(x: f32) -> f32 { return x * x; }
+fn poly(x: f32, k: f32) -> f32 {
+    var s: f32 = 0.0;
+    for i in 0..3 {
+        s = s + x * k;
+    }
+    if x > 0.0 {
+        return s * x;
+    }
+    return s - x;
+}
+fn nest(x: f32) -> f32 { return sq(x) + 3.0 * sq(2.0 * x); }
+
+struct P { a: tensor<f32, [?]>, s: f32 }
+fn scale(v: tensor<f32, [?]>, k: f32) -> tensor<f32, [?]> { return v * k; }
+fn bump(x: &mut tensor<f32, [?]>, by: &tensor<f32, [?]>) { x += by * by; }
+fn mk(p: &P) -> P { return P { a: p.a * p.s, s: p.s * 2.0 }; }
+fn f(p: P, n: i64) -> f32 {
+    var t: tensor<f32, [?]> = scale(clone(p.a), p.s);
+    bump(t, p.a);
+    var i: i64 = 0;
+    while i < n {
+        t[i] = t[i] * t[i];
+        i += 1;
+    }
+    let q = mk(p);
+    if n > 100 {
+        return 0.0;
+    }
+    let w = t[1..3];
+    return sum(t) + sum(w) * q.s + sum(q.a);
+}
+
+// A custom reverse rule: (params..., g, &mut adjoint per float param).
+fn sq_rule(x: f32, g: f32, dx: &mut f32) { dx += 100.0 * g; }
+@grad(sq_rule) fn sq2(x: f32) -> f32 { return x * x; }
+
+// Checkpointed blocks are recomputed in the reverse sweep instead of taped.
+@checkpoint fn block(x: &tensor<f32, [?]>) -> tensor<f32, [?]> { return tanh(x) * x; }
+fn ck(x: tensor<f32, [?]>) -> f32 { return sum(block(block(x))); }
+fn plain(x: tensor<f32, [?]>) -> f32 { let a = tanh(x) * x; return sum(tanh(a) * a); }
+
+fn cube(x: f64) -> f64 { return x * x * x; }
+
+print(grad(sq, 3.0));
+print(grad(poly, 2.0, 1.5), grad(poly, -1.0, 2.0));
+print(grad(nest, 1.0));
+var a: tensor<f32, [?]> = full(0.5, 4);
+a[2] = -1.5;
+let p = P { a: clone(a), s: 1.25 };
+let gp = grad(f, p, 2);
+print(gp.a[0], gp.a[2], gp.s, gradcheck(f, p, 2) < 0.01);
+print(grad(sq2, 3.0), grad(sq, 3.0));
+let g1 = grad(ck, a);
+let g2 = grad(plain, a);
+print(g1[2] == g2[2], gradcheck(ck, a) < 0.01);
+var dc: f64 = 0.0;
+let c = value_and_grad(cube, 1.5, dc);
+print(dc, c);

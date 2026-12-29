@@ -65,7 +65,7 @@
     },
     "attributes": {
       "name": "entity.name.decorator.c2",
-      "match": "(?<![\\w)\\]])@\\s*(kernel)\\b",
+      "match": "(?<![\\w)\\]])@\\s*(kernel|grad|checkpoint)\\b",
       "captures": {
         "1": {
           "name": "storage.modifier.kernel.c2"
@@ -161,7 +161,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.c2",
-          "match": "\\b(print|sqrt|exp|log|tanh|sin|cos|round|floor|ceil|sigmoid|relu|gelu|step|sign|gelu_grad|now|threads|abs|min|max|fma|exit|cstr|mmio_sim|atomic_load|atomic_store|atomic_add|atomic_sub|atomic_cas|device_alloc|to_device|to_host|global_id|thread_id|block_id|block_dim|grid_dim|zeros_like|clone|full_like|reshape|numel|flatten|unflatten|resize|bytes|read_file|write_file|print_text|to_bits|from_bits|__tape_push|__tape_pop|__tape_len|__tape_clear|zeros|full|shape|transpose|softmax|layernorm|sum|save|load|vload|vstore|splat|hsum)(?=\\s*\\()"
+          "match": "\\b(print|grad|value_and_grad|hvp|jvp|gradcheck|sqrt|exp|log|tanh|sin|cos|round|floor|ceil|sigmoid|relu|gelu|step|sign|gelu_grad|now|threads|abs|min|max|fma|exit|cstr|mmio_sim|atomic_load|atomic_store|atomic_add|atomic_sub|atomic_cas|device_alloc|to_device|to_host|global_id|thread_id|block_id|block_dim|grid_dim|zeros_like|clone|full_like|reshape|numel|flatten|unflatten|resize|bytes|read_file|write_file|print_text|to_bits|from_bits|__tape_push|__tape_pop|__tape_len|__tape_clear|zeros|full|shape|transpose|softmax|layernorm|sum|save|load|vload|vstore|splat|hsum)(?=\\s*\\()"
         },
         {
           "name": "entity.name.function.call.c2",

@@ -73,9 +73,18 @@ inline fn sq(x: f32) -> f32 {         // forced inlining
     if i < n { v[i] = 1.0; }
 }
 
+fn sq_rule(x: f32, g: f32, dx: &mut f32) { dx += 2.0 * x * g; }
+@grad(sq_rule) fn sq2(x: f32) -> f32 {  // custom derivative (see autodiff.md)
+    return x * x;
+}
+
+@checkpoint fn block(x: f32) -> f32 {  // recomputed in the backward pass
+    return tanh(x) * x;
+}
+
 extern "C" fn labs(x: i64) -> i64;    // C function (link libraries with -l)
 
-print(add(LIMIT, 1), sq(3.0), labs(-4));
+print(add(LIMIT, 1), sq(3.0), labs(-4), grad(sq2, 1.5), block(1.0));
 ```
 
 `import "path.c2";` loads declarations from another file (relative path, package
@@ -109,9 +118,12 @@ declarations; the main file's top-level statements form the program's entry poin
 
 | Group | Functions |
 |---|---|
-| Math (scalars, tensors elementwise) | `sqrt exp log tanh sin cos round floor ceil sigmoid relu gelu` |
+| Math (scalars, tensors elementwise) | `sqrt exp log tanh sin cos round floor ceil sigmoid relu gelu step sign gelu_grad` |
 | Scalar | `abs(x) min(a, b) max(a, b) fma(a, b, c) now() threads() exit(code) cstr(s) mmio_sim(n)` |
 | Tensors | `zeros(d...) full(value, d...) shape(t, axis) transpose(t) softmax(t) layernorm(t, gamma, beta) sum(t) sum(t, axis) save(path, t) load(path, t)` |
+| Values | `zeros_like(x) clone(x) full_like(t, v) reshape(t, d...) numel(x) flatten(x) unflatten(x, v) resize(t, d...)` (tensors and structs) |
+| Bytes and files | `bytes(s) read_file(path) write_file(path, data) print_text(data) to_bits(x) from_bits(n)` |
+| Autodiff ([autodiff.md](autodiff.md)) | `grad(f, x, ...) value_and_grad(f, x, ..., out) hvp(f, x, v, ...) jvp(f, x, v, ...) gradcheck(f, x, ...)` |
 | SIMD | `vload(t, i) vstore(t, i, v) splat(x) hsum(v)` |
 | Atomics | `atomic_load atomic_store atomic_add atomic_sub atomic_cas` |
 | GPU host | `device_alloc(n) to_device(dev, t) to_host(t, dev)` |

@@ -30,6 +30,7 @@ pub fn builtin_names() -> impl Iterator<Item = &'static str> {
         .chain(GPU_IDS.iter().copied())
         .chain(super::tensor::TENSOR_BUILTINS.iter().copied())
         .chain(super::ext::EXT_BUILTINS.iter().copied())
+        .chain(super::ad::AD_BUILTINS.iter().copied())
 }
 
 /// Names that user functions may not take.
@@ -42,6 +43,7 @@ pub fn is_reserved(name: &str) -> bool {
         || GPU_IDS.contains(&name)
         || super::tensor::TENSOR_BUILTINS.contains(&name)
         || super::ext::EXT_BUILTINS.contains(&name)
+        || super::ad::AD_BUILTINS.contains(&name)
 }
 
 impl Sema {
@@ -162,7 +164,7 @@ impl Sema {
     }
 
     /// Checks one argument against a parameter type (by value or by reference).
-    fn argument(&mut self, arg: &mut Expr, param: Type) -> Result<()> {
+    pub(super) fn argument(&mut self, arg: &mut Expr, param: Type) -> Result<()> {
         if let Some((inner, mutable)) = param.as_ref() {
             let is_place = matches!(
                 arg.kind,

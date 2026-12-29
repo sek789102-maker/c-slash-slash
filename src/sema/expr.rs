@@ -17,6 +17,9 @@ impl Sema {
     }
 
     fn expr_inner(&mut self, e: &mut Expr, expected: Option<Type>) -> Result<Type> {
+        if matches!(&e.kind, ExprKind::Call(n, _) if super::ad::AD_BUILTINS.contains(&n.as_str())) {
+            return self.ad_call(e, expected);
+        }
         let span = e.span;
         match &mut e.kind {
             ExprKind::Int(v) => int_literal(*v, false, expected, span),
@@ -34,7 +37,11 @@ impl Sema {
                 } else {
                     self.expr(inner, expected)?
                 };
-                if ty.is_tensor() || ty.as_vec().is_some() {
+                if let Some((elem, dims, _)) = ty.as_tensor() {
+                    // Like every tensor expression, `-t` produces a new (heap) tensor.
+                    return Ok(Type::tensor(elem, dims, crate::types::Storage::Heap));
+                }
+                if ty.as_vec().is_some() {
                     return Ok(ty);
                 }
                 if !ty.is_numeric() || (ty.is_int() && !ty.is_signed()) {

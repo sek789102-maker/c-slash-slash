@@ -134,12 +134,28 @@ impl Parser {
                 let inline = self.eat_kw(Kw::Inline);
                 m.fns.push(self.fn_decl(inline, false, start)?);
             } else if self.at(Sym::At) {
-                self.advance();
-                let (attr, span) = self.ident("an attribute name")?;
-                if attr != "kernel" {
-                    return err(format!("unknown attribute `@{attr}` (expected `@kernel`)"), span);
+                let (mut kernel, mut grad_rule, mut checkpoint) = (false, None, false);
+                while self.eat(Sym::At) {
+                    let (attr, span) = self.ident("an attribute name")?;
+                    match attr.as_str() {
+                        "kernel" => kernel = true,
+                        "checkpoint" => checkpoint = true,
+                        "grad" => {
+                            self.expect(Sym::LParen, "`(` and the name of the derivative function")?;
+                            grad_rule = Some(self.ident("the name of the derivative function")?);
+                            self.expect(Sym::RParen, "`)`")?;
+                        }
+                        _ => return err(format!("unknown attribute `@{attr}` (expected `@kernel`, `@grad(rule)` or `@checkpoint`)"), span),
+                    }
                 }
-                m.fns.push(self.fn_decl(false, true, start)?);
+                let inline = self.eat_kw(Kw::Inline);
+                let mut f = self.fn_decl(inline, kernel, start)?;
+                if kernel && (grad_rule.is_some() || checkpoint) {
+                    return err("kernels cannot have `@grad` or `@checkpoint`", start);
+                }
+                f.grad_rule = grad_rule;
+                f.checkpoint = checkpoint;
+                m.fns.push(f);
             } else if self.eat_kw(Kw::Extern) {
                 m.externs.push(self.extern_fn(start)?);
             } else if self.eat_kw(Kw::Struct) {
@@ -180,7 +196,7 @@ impl Parser {
         let params = self.params()?;
         let ret = if self.eat(Sym::Arrow) { Some(self.type_expr()?) } else { None };
         let body = self.block()?;
-        Ok(FnDecl { name, params, ret, ret_resolved: None, body, inline, kernel, span })
+        Ok(FnDecl { name, params, ret, ret_resolved: None, body, inline, kernel, grad_rule: None, checkpoint: false, span })
     }
 
     fn extern_fn(&mut self, span: Span) -> Result<ExternFn> {

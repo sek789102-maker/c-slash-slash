@@ -319,5 +319,25 @@ inline double gelu_grad(double v) noexcept {
     const double t = std::tanh(0.7978845608028654 * (v + 0.044715 * v * v * v));
     return 0.5 * (1.0 + t) + 0.5 * v * (1.0 - t * t) * 0.7978845608028654 * (1.0 + 0.134145 * v * v);
 }
+
+// ---- --nan-check: every stored float is checked where it is written ----
+[[noreturn, gnu::cold]] inline void nan_fail(const char* file, int line, const char* what, i64 at, bool many) noexcept {
+    std::fflush(stdout);
+    if (many) std::fprintf(stderr, "%s:%d: runtime error: NaN or infinity in %s (element %lld)\n", file, line, what, static_cast<long long>(at));
+    else std::fprintf(stderr, "%s:%d: runtime error: NaN or infinity in %s\n", file, line, what);
+    std::exit(101);
+}
+template <class X>
+inline void nan_check(X&& x, const char* file, int line, const char* what) noexcept {
+    using B = std::remove_cvref_t<X>;
+    constexpr bool many = is_tensor_v<B> || Rec<B>;
+    i64 k = 0;
+    each_float_leaf([&](auto v) {
+        for_each_elem(v, [&](auto& e) {
+            if (!std::isfinite(static_cast<double>(e))) [[unlikely]] nan_fail(file, line, what, k, many);
+            ++k;
+        });
+    }, x);
+}
 }  // namespace c2rt
 "#;

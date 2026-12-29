@@ -26,7 +26,9 @@ c2c --help | --version
 | `--cxx <compiler>` | Host C++ compiler (default: `$CXX`, then `clang++`, then `g++`) |
 | `--portable` | Do not tune for the build machine's CPU (no `-march=native` / `-mcpu=native`) |
 | `--keep-cpp` | Keep the generated C++ next to the executable |
+| `--nan-check` | Stop at the first NaN or infinity a declaration or assignment stores, with its `.c2` line (also `c2c interp --nan-check`) |
 | `--ir` | (`emit`) print the kernel-fusion plan instead of C++ |
+| `--grad` | (`emit`) print the derivative functions generated for `grad`, `hvp`, ... ([autodiff.md](autodiff.md)) |
 | `--no-line` | (`emit`) omit `#line` directives |
 
 ## Interpreter

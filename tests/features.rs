@@ -1,6 +1,7 @@
 //! Feature tests: every `tests/features/*.c2` lists its exact stdout in `// expect:`
 //! header lines (or `// expect-error:` texts). Each program is compiled (`c2c run`)
 //! and interpreted (`c2c interp`); both must produce exactly the expected output.
+//! A `// flags:` line passes extra options (e.g. `--nan-check`) to both.
 
 mod common;
 use common::*;
@@ -20,8 +21,11 @@ fn feature_programs() {
         };
         let (want_out, want_err) = (header("// expect:"), header("// expect-error:"));
         let name = file.file_name().unwrap().to_string_lossy().to_string();
+        let flags: Vec<String> = header("// flags:").iter().flat_map(|l| l.split_whitespace().map(str::to_string).collect::<Vec<_>>()).collect();
         for mode in ["run", "interp"] {
-            let out = c2c(&[mode, file.to_str().unwrap()]);
+            let mut args = vec![mode, file.to_str().unwrap()];
+            args.extend(flags.iter().map(String::as_str));
+            let out = c2c(&args);
             if want_err.is_empty() {
                 let got: Vec<String> = stdout(&out).lines().map(str::to_string).collect();
                 if !out.status.success() || got != want_out {

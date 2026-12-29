@@ -5,6 +5,7 @@
 //! compiler ([`driver`]). Developer tools: [`fmt`] (formatter), [`pkg`] (packages),
 //! [`stdlib`] (embedded standard library).
 
+pub mod ad;
 pub mod ast;
 pub mod codegen;
 pub mod diagnostics;
@@ -29,6 +30,8 @@ pub fn check_source(text: &str) -> diagnostics::Result<ast::Program> {
     let tokens = lexer::tokenize(text, 0)?;
     let module = parser::parse_module(tokens)?;
     let mut program = driver::merge(vec![module]);
-    sema::check_program(&mut program)?;
+    let mut sources = source::SourceMap::default();
+    sources.add("<input>".into(), text.into());
+    ad::analyze(&mut program, &mut sources)?;
     Ok(program)
 }

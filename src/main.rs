@@ -31,6 +31,8 @@ OPTIONS:
     --openmp           Run `parallel for` with OpenMP instead of the built-in thread pool
     --target cuda      Emit CUDA C++ (`@kernel` → __global__) and build with nvcc
     --ir               (emit) Print the fused kernel plan of every tensor expression
+    --grad             (emit) Print the derivative code generated for grad/hvp/...
+    --nan-check        Stop at the first NaN or infinity stored, naming its line
     --no-line          (emit) Omit #line directives
     -l <lib>           Link a library (for extern \"C\" functions)
     --cxx <compiler>   Use a specific C++ compiler (default: $CXX, clang++, g++)
@@ -45,13 +47,14 @@ struct Cli {
     input: PathBuf,
     output: Option<PathBuf>,
     ir: bool,
+    grad: bool,
     opts: BuildOptions,
 }
 
 fn parse_args(args: &[String]) -> Result<Cli, String> {
     let mut iter = args.iter();
     let command = iter.next().ok_or("missing command")?.clone();
-    let (mut input, mut output, mut ir) = (None, None, false);
+    let (mut input, mut output, mut ir, mut grad) = (None, None, false, false);
     let mut opts = BuildOptions::default();
     opts.codegen.line_directives = true;
     while let Some(arg) = iter.next() {
@@ -66,8 +69,10 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                 t => return Err(format!("unknown target `{t}` (expected `cpu` or `cuda`)")),
             },
             "--debug" => opts.codegen.debug = true,
+            "--nan-check" => opts.codegen.nan_check = true,
             "--openmp" => opts.openmp = true,
             "--ir" => ir = true,
+            "--grad" => grad = true,
             "--no-line" => opts.codegen.line_directives = false,
             "--portable" => opts.portable = true,
             "--keep-cpp" => opts.keep_cpp = true,
@@ -84,7 +89,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
     if input.extension().and_then(|e| e.to_str()) != Some("c2") {
         return Err(format!("`{}` is not a .c2 file", input.display()));
     }
-    Ok(Cli { command, input, output, ir, opts })
+    Ok(Cli { command, input, output, ir, grad, opts })
 }
 
 fn main() {
@@ -186,7 +191,9 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 }
 
 fn cmd_emit(cli: &Cli) -> i32 {
-    let result = if cli.ir {
+    let result = if cli.grad {
+        driver::describe_grad(&cli.input)
+    } else if cli.ir {
         driver::describe_ir(&cli.input)
     } else {
         driver::compile_to_cpp(&cli.input, &cli.opts.codegen)

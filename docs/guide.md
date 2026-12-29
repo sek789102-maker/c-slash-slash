@@ -177,11 +177,29 @@ main.c2:2:7: error: undeclared variable `cout`
 help: did you mean `count`?
 ```
 
-## 11. Tools
+## 11. Gradients
+
+`grad(f, x, ...)` differentiates a whole C// function, loops and branches included, with
+respect to its first argument; `hvp` gives second derivatives. Details:
+[autodiff.md](autodiff.md).
+
+```c2
+fn f(x: f32) -> f32 {
+    var y: f32 = x;
+    for i in 0..3 {
+        y = y * x;      // y = x^4
+    }
+    return y;
+}
+print(grad(f, 2.0), hvp(f, 2.0, 1.0));   // 32.0 48.0
+```
+
+## 12. Tools
 
 * `c2c fmt` formats code (`--check` for CI).
 * `c2c emit` shows the generated C++ (`--ir`: fusion plan, `--target cuda`: CUDA).
 * `c2c build --debug` adds bounds checks on every tensor index with `.c2` line numbers.
+* `c2c run --nan-check` stops at the first NaN or infinity and names its line.
 * Editor support: [editors.md](editors.md).
 
 Next: [reference.md](reference.md) for the full language, [stdlib.md](stdlib.md) for the

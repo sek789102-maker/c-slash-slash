@@ -1,0 +1,11 @@
+// Constructs the reverse sweep cannot replay are reported at the user's code.
+// expect-error: autodiff_unsupported.c2:7
+// expect-error: `break` is not supported in differentiated functions (while differentiating `f`)
+fn f(x: f32) -> f32 {
+    var s: f32 = x;
+    while true {
+        break;
+    }
+    return s;
+}
+print(grad(f, 1.0));

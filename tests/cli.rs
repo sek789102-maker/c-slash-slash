@@ -62,6 +62,17 @@ fn emit_prints_cpp() {
 }
 
 #[test]
+fn emit_grad_prints_generated_derivatives() {
+    let path = scratch("emit_grad.c2", "fn f(x: f32) -> f32 { return x * x; }\nprint(grad(f, 3.0));");
+    let out = ok(&c2c(&["emit", "--grad", path.to_str().unwrap()]));
+    for f in ["fn __fwd_f(x: f32) -> f32", "fn __rev_f_1(__b_ret: f32, __b_x: &mut f32)", "fn __ad_grad_f(x: f32) -> f32"] {
+        assert!(out.contains(f), "missing `{f}` in:\n{out}");
+    }
+    let plain = scratch("emit_nograd.c2", "print(1);");
+    assert!(ok(&c2c(&["emit", "--grad", plain.to_str().unwrap()])).contains("no automatic differentiation"));
+}
+
+#[test]
 fn rejects_non_c2_files() {
     let out = c2c(&["build", "foo.txt"]);
     assert_eq!(out.status.code(), Some(2));

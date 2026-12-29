@@ -1,0 +1,6 @@
+before training: loss 1.277 gradcheck ok: true
+step 500 loss 0.009
+step 1000 loss 0.004
+step 1500 loss 0.002
+xor predictions: 0.0 1.0 1.0 0.0
+newton minimum of rosenbrock: 1.0 1.0 loss 0.0

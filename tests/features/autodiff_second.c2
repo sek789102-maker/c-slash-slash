@@ -1,0 +1,22 @@
+// Forward mode (`jvp`) and Hessian-vector products (`hvp`, forward-over-reverse).
+// f(x, k) = k x^3 + sin x: f'' = 6kx - sin x, f' = 3kx^2 + cos x.
+// expect: 35.090702 35.583855
+// expect: 2.0 6.2094646 2.0
+// expect: 0.0 3.2974424
+fn f(x: f32, k: f32) -> f32 { return x * x * x * k + sin(x); }
+fn ft(x: &tensor<f32, [?]>) -> f32 {
+    var s: f32 = 0.0;
+    for i in 0..shape(x, 0) {
+        s = s + x[i] * x[i] * x[i];
+    }
+    return s + sum(tanh(x) * x) + sum(x) * sum(x);
+}
+fn fv(x: &tensor<f32, [?]>) -> tensor<f32, [?]> { return exp(x) * 2.0; }
+print(hvp(f, 2.0, 1.0, 3.0), jvp(f, 2.0, 1.0, 3.0));
+let x: tensor<f32, [?]> = full(0.5, 3);
+var v: tensor<f32, [?]> = zeros_like(x);
+v[1] = 1.0;
+let h = hvp(ft, x, v);
+print(h[0], h[1], h[2]);
+let j = jvp(fv, x, v);
+print(j[0], j[1]);
