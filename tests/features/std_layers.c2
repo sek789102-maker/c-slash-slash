@@ -1,0 +1,57 @@
+// std/layers.c2: a transformer block (RoPE, causal attention, RMSNorm, SwiGLU), convolution,
+// pooling and causal depthwise convolution: gradients, causality and RoPE's relative positions.
+// expect: true true
+// expect: true true
+// expect: true
+// expect: true
+// expect: true
+// expect: true true
+import "std/layers.c2";
+fn lblock(b: &Block, x: &tensor<f32, [?, ?]>, r: &Rope, m: &tensor<f32, [?, ?]>) -> f32 {
+    let y = block(b, x, 2, r, m);
+    return sum(y * y) * 0.01;
+}
+fn lx(x: tensor<f32, [?, ?]>, b: &Block, r: &Rope, m: &tensor<f32, [?, ?]>) -> f32 {
+    let y = block(b, x, 2, r, m);
+    return sum(y * y) * 0.01;
+}
+fn lconv(w: tensor<f32, [?, ?]>, x: &tensor<f32, [?, ?, ?, ?]>, bias: &tensor<f32, [?]>) -> f32 {
+    let y = conv2d(x, w, bias, 3, 1, 1);
+    let p = max_pool2d(tanh4(y), 2);
+    let a = avg_pool2d(y, 2);
+    return sum(p * p) + sum(a) + sum(global_avg_pool(y));
+}
+fn tanh4(y: &tensor<f32, [?, ?, ?, ?]>) -> tensor<f32, [?, ?, ?, ?]> { return tanh(y); }
+fn lcausal(w: tensor<f32, [?, ?]>, x: &tensor<f32, [?, ?]>) -> f32 {
+    let y = causal_conv1d(x, w);
+    return sum(y * y);
+}
+var r = rng_new(7);
+let b = block_new(r, 8, 16);
+let x = randn(r, 5, 8, 1.0);
+let rp = rope_new(5, 4, 10000.0);
+let m = causal_mask(5);
+print(gradcheck(lblock, b, x, rp, m) < 0.01, gradcheck(lx, x, b, rp, m) < 0.01);
+// causality: changing the last token leaves earlier outputs unchanged
+var x2 = clone(x);
+x2[4, 0] = 5.0;
+let y1 = block(b, x, 2, rp, m);
+let y2 = block(b, x2, 2, rp, m);
+print(abs(y1[3, 2] - y2[3, 2]) == 0.0, abs(y1[4, 2] - y2[4, 2]) > 0.0);
+var img: tensor<f32, [?, ?, ?, ?]> = zeros(2, 4, 4, 2);
+for n in 0..2 { for i in 0..4 { for j in 0..4 { for ch in 0..2 { img[n, i, j, ch] = sin((n * 32 + i * 8 + j * 2 + ch) as f32 * 0.7); } } } }
+let w = randn(r, 18, 3, 0.3);
+let bias: tensor<f32, [3]> = [0.1, -0.2, 0.05];
+print(gradcheck(lconv, w, img, bias) < 0.01);
+let cw = randn(r, 3, 8, 0.5);
+print(gradcheck(lcausal, cw, x) < 0.01);
+let cy = causal_conv1d(x, cw);
+print(abs(cy[0, 1] - x[0, 1] * cw[2, 1]) < 0.000001);
+// rope keeps norms and rotates relative positions: <rope(q)_i, rope(k)_j> depends on i - j
+var q: tensor<f32, [?, ?, ?]> = zeros(5, 1, 4);
+var k: tensor<f32, [?, ?, ?]> = zeros(5, 1, 4);
+for i in 0..5 { for d in 0..4 { q[i, 0, d] = 0.3 + d as f32 * 0.1; k[i, 0, d] = 0.5 - d as f32 * 0.2; } }
+let rq = rope(q, rp);
+let rk = rope(k, rp);
+let s = einsum("thd,shd->ts", rq, rk);
+print(abs(s[3, 1] - s[4, 2]) < 0.00001, abs(sum(rq * rq) - sum(q * q)) < 0.0001);

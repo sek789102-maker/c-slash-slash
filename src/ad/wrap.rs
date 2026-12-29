@@ -291,8 +291,10 @@ impl Ctx<'_> {
         for (n, t) in self.taped_params(f).iter().rev() {
             self.line(1, &format!("var {n}: {} = __tape_pop();", ty(owned(*t))));
         }
-        let has_ret = f.ret_resolved.is_some_and(|t| t != Type::VOID);
-        if let Some((rule, _)) = f.grad_rule.clone() {
+        let has_ret = super::rev::takes_ret_adjoint(f, mask);
+        if !mask.iter().any(|m| *m) {
+            // Nothing to differentiate: the sweep only pops the tape.
+        } else if let Some((rule, _)) = f.grad_rule.clone() {
             let mut args: Vec<String> = f.params.iter().map(|p| p.name.clone()).collect();
             args.push(if has_ret { "__b_ret".into() } else { "0.0".into() });
             for (p, on) in f.params.iter().zip(mask) {

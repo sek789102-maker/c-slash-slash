@@ -121,7 +121,8 @@ declarations; the main file's top-level statements form the program's entry poin
 | Math (scalars, tensors elementwise) | `sqrt exp log tanh sin cos round floor ceil sigmoid relu gelu step sign gelu_grad` |
 | Scalar | `abs(x) min(a, b) max(a, b) fma(a, b, c) now() threads() exit(code) cstr(s) mmio_sim(n)` |
 | Tensors | `zeros(d...) full(value, d...) shape(t, axis) transpose(t) softmax(t) log_softmax(t) layernorm(t, gamma, beta) sum(t) sum(t, axis) save(path, t) load(path, t)` |
-| Values | `zeros_like(x) clone(x) full_like(t, v) reshape(t, d...) numel(x) flatten(x) unflatten(x, v) resize(t, d...)` (tensors and structs) |
+| Values | `zeros_like(x) clone(x) detach(x) full_like(t, v) reshape(t, d...) numel(x) flatten(x) unflatten(x, v) resize(t, d...)` (tensors and structs) |
+| Model building ([models.md](models.md)) | `einsum("spec", a, ...) take(t, ids) scatter_add(src, ids, n) unfold(x, k, stride, pad) fold(cols, like, k, stride, pad)` |
 | Bytes and files | `bytes(s) read_file(path) write_file(path, data) print_text(data) to_bits(x) from_bits(n)` |
 | Autodiff ([autodiff.md](autodiff.md)) | `grad(f, x, ...) value_and_grad(f, x, ..., out) hvp(f, x, v, ...) jvp(f, x, v, ...) gradcheck(f, x, ...)` |
 | SIMD | `vload(t, i) vstore(t, i, v) splat(x) hsum(v)` |
@@ -131,6 +132,26 @@ declarations; the main file's top-level statements form the program's entry poin
 
 `now()` returns seconds (f64); `threads()` the worker count; `mmio_sim(n)` a simulated
 `*volatile u32` register file. User functions cannot reuse builtin names.
+
+`detach(x)` is `clone(x)` with a zero derivative (a constant to `grad`). The model-building
+builtins:
+
+- `einsum("ij,jk->ik", a, b)`: Einstein summation over up to 8 float operands of one
+  element type. Labels are letters; a label repeated across operands is matched, and
+  summed over unless it is in the output. Without `->` the output is the labels that
+  appear once, in alphabetical order. The spec must be a string literal: it is checked at
+  compile time (rank of every operand, sizes of fixed axes) and planned into pairwise
+  contractions, each a batched GEMM.
+- `take(t, ids)`: rows `t[ids[i], ...]`, shape `[len(ids), ...]` (embedding lookup,
+  gather). `scatter_add(src, ids, n)`: an `[n, ...]` tensor whose row `ids[i]` receives
+  the sum of `src[i, ...]`; each is the other's derivative.
+- `unfold(x, k, stride, pad)`: the sliding `k`-wide windows of a channels-last batch
+  `[N, ..., C]` with 1, 2 or 3 spatial axes, as rows of a patch matrix
+  `[N * windows, k^d * C]` (zero padding). Convolution is `unfold(x, ...) @ w`.
+  `fold(cols, like, k, stride, pad)` sums patches back into the shape of `like`.
+
+Index errors (`take index out of range (3 vs 3)`) and size mismatches are runtime errors
+with the source location.
 
 ## Tensor expressions and fusion
 

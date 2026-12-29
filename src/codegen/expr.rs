@@ -176,6 +176,9 @@ impl Gen<'_> {
         if let Some(code) = self.ext_call(name, args, e) {
             return code;
         }
+        if let Some(code) = self.model_call(name, args, e) {
+            return code;
+        }
         let t = e.ty();
         let loc = self.loc(e.span);
         let mut a: Vec<String> = Vec::new();

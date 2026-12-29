@@ -1,0 +1,55 @@
+// einsum (matrix products, batches, permutations, reductions, chains), take /
+// scatter_add and unfold / fold, against numpy (einsum, fancy indexing, add.at, im2col).
+// expect: -1.75 14.1 -1.75 14.1
+// expect: 4 3 3.5 3.5
+// expect: 0.0 4.5
+// expect: 2 3 5 -0.76000005
+// expect: 5 -0.76000005
+// expect: 3 4 7.0350003
+// expect: 4.5
+// expect: 16.0
+// expect: 3 2.5 -1.5 3.5
+// expect: 4 5.0 -1.5 0.0
+// expect: 4 8 0.0 10.0 4.0 18.0
+// expect: 16.0 0.0 26.0
+// expect: 4 18 0.0 0.0 4.0
+var a: tensor<f32, [?, ?]> = zeros(3, 4);
+var b: tensor<f32, [?, ?]> = zeros(4, 2);
+for i in 0..3 { for j in 0..4 { a[i, j] = (i * 4 + j) as f32 * 0.5 - 2.0; } }
+for i in 0..4 { for j in 0..2 { b[i, j] = (i + j * 3) as f32 * 0.25 + 0.1; } }
+let c = einsum("ij,jk->ik", a, b);
+let d = a @ b;
+print(c[0, 0], c[2, 1], d[0, 0], d[2, 1]);
+let t = einsum("ij->ji", a);
+print(shape(t, 0), shape(t, 1), t[3, 2], a[2, 3]);
+let s = einsum("ij->j", a);
+print(s[0], s[3]);
+var x: tensor<f32, [?, ?, ?]> = zeros(2, 3, 4);
+for i in 0..2 { for j in 0..3 { for k in 0..4 { x[i, j, k] = (i * 12 + j * 4 + k) as f32 * 0.1; } } }
+var y: tensor<f32, [?, ?, ?]> = zeros(2, 4, 5);
+for i in 0..2 { for j in 0..4 { for k in 0..5 { y[i, j, k] = (i + j - k) as f32 * 0.2; } } }
+let z = einsum("bij,bjk->bik", x, y);
+print(shape(z, 0), shape(z, 1), shape(z, 2), z[1, 2, 3]);
+let w = einsum("bij,bjk->kib", x, y);
+print(shape(w, 0), w[3, 2, 1]);
+let three = einsum("ij,jk,kl->il", a, b, transpose(b));
+print(shape(three, 0), shape(three, 1), three[1, 2]);
+let outer = einsum("i,j->ij", s, s);
+print(outer[1, 2]);
+// gemm path
+var big: tensor<f32, [?, ?]> = full(0.5, 64, 64);
+let bb = einsum("ij,jk->ik", big, big);
+print(bb[5, 7]);
+let ids: tensor<i64, [3]> = [2, 0, 2];
+let tk = take(a, ids);
+print(shape(tk, 0), tk[0, 1], tk[1, 1], tk[2, 3]);
+let sc = scatter_add(tk, ids, 4);
+print(shape(sc, 0), sc[2, 1], sc[0, 1], sc[3, 0]);
+var img: tensor<f32, [?, ?, ?, ?]> = zeros(1, 3, 3, 2);
+for i in 0..3 { for j in 0..3 { for ch in 0..2 { img[0, i, j, ch] = (i * 3 + j) as f32 + ch as f32 * 10.0; } } }
+let cols = unfold(img, 2, 1, 0);
+print(shape(cols, 0), shape(cols, 1), cols[0, 0], cols[0, 1], cols[0, 6], cols[3, 7]);
+let back = fold(cols, img, 2, 1, 0);
+print(back[0, 1, 1, 0], back[0, 0, 0, 0], back[0, 1, 0, 1]);
+let padded = unfold(img, 3, 2, 1);
+print(shape(padded, 0), shape(padded, 1), padded[0, 0], padded[0, 8], padded[3, 0]);

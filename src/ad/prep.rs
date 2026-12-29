@@ -27,6 +27,8 @@ pub fn reads(e: &Expr, out: &mut Vec<String>) {
             reads(l, out);
             reads(r, out);
         }
+        // `detach(x)` has no derivative: reading it does not make a value active.
+        ExprKind::Call(n, _) if n == "detach" => {}
         ExprKind::Call(_, args) | ExprKind::ArrayLit(args) => args.iter().for_each(|a| reads(a, out)),
         ExprKind::StructLit(_, fs) => fs.iter().for_each(|(_, x)| reads(x, out)),
         _ => {}

@@ -86,7 +86,7 @@ impl Ctx<'_> {
             .filter(|p| !self.taped_param(p.resolved.unwrap()))
             .map(|p| format!("{}: {}", p.name, ty(p.resolved.unwrap())))
             .collect();
-        if let Some(rt) = f.ret_resolved.filter(|t| *t != Type::VOID) {
+        if let Some(rt) = f.ret_resolved.filter(|_| takes_ret_adjoint(f, mask)) {
             let by_ref = rt.is_tensor() || rt.as_struct().is_some();
             sig.push(format!("__b_ret: {}{}", if by_ref { "&" } else { "" }, ty(rt)));
         }
@@ -225,7 +225,7 @@ impl Ctx<'_> {
                 call_args.push(print::expr(a));
             }
         }
-        if g.ret_resolved.is_some_and(|t| t != Type::VOID) {
+        if takes_ret_adjoint(g, &mask) {
             call_args.push(gret.unwrap_or_else(|| "0.0".into()));
         }
         let mut after = Vec::new();
@@ -248,6 +248,13 @@ impl Ctx<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether the reverse sweep of `f` for `mask` takes the result adjoint `__b_ret`: not
+/// when no argument is differentiated (the sweep then only pops the tape, and the result
+/// may not even be a float, e.g. an `i64` size helper).
+pub(super) fn takes_ret_adjoint(f: &FnDecl, mask: &[bool]) -> bool {
+    f.ret_resolved.is_some_and(|t| t != Type::VOID) && mask.iter().any(|m| *m)
 }
 
 /// The companion place of `e` (`{prefix}x.w[i, :]` for `x.w[i, :]`).

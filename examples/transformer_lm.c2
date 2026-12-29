@@ -1,0 +1,100 @@
+// A tiny decoder-only transformer trained from scratch on a copy task: after a random
+// prefix `a b c d`, continue with `a b c d` again. Solving it needs attention (look four
+// tokens back) and positions (rotary embeddings). One pre-norm block of std/layers.c2:
+// RoPE, causal multi-head attention written with einsum, RMSNorm and a SwiGLU
+// feed-forward; `grad` derives the whole backward pass. transformer_moe.c2 swaps the
+// feed-forward for a mixture of experts.
+
+import "std/layers.c2";
+import "std/optim.c2";
+import "std/schedule.c2";
+
+const V: i64 = 6;     // vocabulary
+const HALF: i64 = 4;  // prefix length; sequences have 2 * HALF tokens
+const T: i64 = 7;     // model input: all tokens but the last
+const D: i64 = 16;    // width
+const HEADS: i64 = 2;
+
+struct Lm {
+    emb: tensor<f32, [?, ?]>,
+    blk: Block,
+    norm: tensor<f32, [?]>,
+    out: tensor<f32, [?, ?]>,
+}
+
+/// Next-token logits `[T, V]` of the dense model.
+fn logits_dense(m: &Lm, toks: &tensor<i64, [?]>, r: &Rope, mask: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    let h = block(m.blk, embedding(m.emb, toks), HEADS, r, mask);
+    return rms_norm(h, m.norm, 0.00001) @ m.out;
+}
+
+/// Cross-entropy of the copied half: positions HALF - 1 .. T predict tokens HALF .. 2 * HALF.
+fn copy_loss(lg: &tensor<f32, [?, ?]>, seq: &tensor<i64, [?]>) -> f32 {
+    let lp = log_softmax(lg);
+    var s: f32 = 0.0;
+    for t in HALF - 1..T {
+        s = s - lp[t, seq[t + 1]];
+    }
+    return s / HALF as f32;
+}
+
+/// `n` sequences `a b c d a b c d` with random symbols.
+fn batch(r: &mut Rng, n: i64) -> tensor<i64, [?, ?]> {
+    var data: tensor<i64, [?, ?]> = zeros(n, 2 * HALF);
+    for b in 0..n {
+        for i in 0..HALF {
+            let s = rng_range(r, 0, V);
+            data[b, i] = s;
+            data[b, i + HALF] = s;
+        }
+    }
+    return data;
+}
+
+/// Share of copied tokens predicted right (argmax), in percent.
+fn accuracy(lg: &tensor<f32, [?, ?]>, seq: &tensor<i64, [?]>) -> f32 {
+    var right: f32 = 0.0;
+    for t in HALF - 1..T {
+        var best: i64 = 0;
+        for v in 1..V {
+            if lg[t, v] > lg[t, best] {
+                best = v;
+            }
+        }
+        if best == seq[t + 1] {
+            right += 1.0;
+        }
+    }
+    return right * 100.0 / HALF as f32;
+}
+
+fn loss_dense(m: &Lm, data: &tensor<i64, [?, ?]>, r: &Rope, mask: &tensor<f32, [?, ?]>) -> f32 {
+    var total: f32 = 0.0;
+    for b in 0..shape(data, 0) {
+        total = total + copy_loss(logits_dense(m, clone(data[b, 0..T]), r, mask), data[b, ..]);
+    }
+    return total / shape(data, 0) as f32;
+}
+
+let r = rope_new(T, D / HEADS, 10000.0);
+let mask = causal_mask(T);
+var rng = rng_new(42);
+let test = batch(rng, 64);
+let steps = 400;
+
+var lm = Lm { emb: randn(rng, V, D, 1.0), blk: block_new(rng, D, 32), norm: full(1.0, D), out: randn(rng, D, V, 0.25) };
+let n_dense = numel(lm);
+var opt = adamw(n_dense, 0.01, 0.0);
+for step in 0..steps {
+    let data = batch(rng, 16);
+    var p = flatten(lm);
+    let g = flatten(grad(loss_dense, lm, data, r, mask));
+    opt.lr = lr_warmup_cosine(step, 20, steps, 0.01, 0.0005);
+    adamw_step(opt, p, g);
+    unflatten(lm, p);
+}
+var acc: f32 = 0.0;
+for b in 0..64 {
+    acc += accuracy(logits_dense(lm, clone(test[b, 0..T]), r, mask), test[b, ..]) / 64.0;
+}
+print("dense transformer:", n_dense, "parameters; copy accuracy", acc, "% (chance", round(1000.0 / V as f32) / 10.0, "%)");

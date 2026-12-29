@@ -18,6 +18,7 @@ mod activity;
 mod adjoint;
 mod fwd;
 mod jvp;
+mod model;
 pub mod print;
 mod prep;
 pub mod remap;

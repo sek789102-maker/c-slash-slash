@@ -1,0 +1,3 @@
+mamba: 3728 parameters; recalls the first of 12 tokens: 100.0 % (chance 25 %)
+diffusion: in pure noise 20 to 40 % of points are near the ring: true
+after 10 DDIM steps more than 90 % are near the ring: true

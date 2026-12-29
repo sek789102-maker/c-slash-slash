@@ -29,6 +29,26 @@
   distillation, DPO, GRPO.
 - Examples `train_toolkit.c2` and `finetune_align.c2`; guide `docs/training.md`.
 
+### Model building
+- `einsum("spec", a, ...)`: up to 8 operands; spec, ranks and fixed axis sizes checked at
+  compile time; planned as pairwise contractions, each a batched GEMM (blocked
+  micro-kernel for large problems, batches on the thread pool). Derivatives are einsums.
+- `take(t, ids)` / `scatter_add(src, ids, n)` (gather and its adjoint), `unfold` / `fold`
+  (sliding-window patches of 1-, 2- and 3-D channels-last batches, and their adjoint),
+  `detach(x)` (zero derivative).
+- `std/layers`: linear, RMSNorm, SiLU, SwiGLU, embeddings, RoPE, causal multi-head
+  attention, a pre-norm transformer block, conv1d / conv2d / conv3d, causal depthwise
+  conv, average / max / global pooling.
+- `std/moe`: top-k routed mixture of SwiGLU experts, load-balancing loss.
+- `std/ssm`: the selective scan and the Mamba block.
+- `std/diffusion`: linear and cosine schedules, `q_sample`, timestep embeddings, DDPM
+  and DDIM steps.
+- `std/gnn`: edge-list graphs, GCN, mean aggregation, graph attention.
+- Examples `transformer_lm.c2`, `transformer_moe.c2`, `vision_graph.c2`,
+  `mamba_diffusion.c2`; guide `docs/models.md`.
+- Fix (autodiff): a call to a helper returning an integer (e.g. a shape computation)
+  inside a differentiated function failed to type-check.
+
 ### Language and runtime
 - `log_softmax(x)` builtin (numerically stable; first and second derivatives).
 - New builtins: `zeros_like`, `clone`, `full_like`, `reshape`, `numel`, `flatten`,
@@ -41,11 +61,14 @@
   now rounds in integer arithmetic (same result as the interpreter on every CPU).
 - Fix: a struct returned by a call could not be passed straight to a `&` parameter.
 - Fix: `abs(-0.0)` returned `-0.0`.
+- `c2.toml` accepts TOML literal strings `'...'` (Windows paths); a bad escape names
+  itself and the fix. A `#` after an escaped quote no longer starts a comment.
 - Fix (Windows): programs using matrix multiplication crashed with an access violation
   when built by MinGW GCC 15, which uses native Windows TLS: the runtime no longer has
   `thread_local` objects with destructors (GEMM buffers live in per-thread slots of a
   static array; the autodiff tape keeps trivial thread-local pointers into storage freed at
-  exit).
+  exit). MinGW GCC code is assembled with `-Wa,-muse-unaligned-vector-move` (probed), as
+  GCC cannot keep 32- and 64-byte stack spills aligned on Win64 (GCC bug 54412).
 
 ## v0.5.1
 

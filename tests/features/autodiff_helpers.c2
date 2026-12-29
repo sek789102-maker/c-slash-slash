@@ -1,0 +1,36 @@
+// Helpers called inside differentiated functions with no differentiated arguments
+// (integer sizes, a constant mask tensor, a struct of settings): their reverse sweeps
+// only replay the tape and take no result adjoint. `detach` stops derivatives.
+// expect: true 0.75
+// expect: 1.0 -2.0 0.5 6.0 6.0
+struct Cfg {
+    scale: f64,
+    shift: i64,
+}
+fn half(n: i64) -> i64 { return n / 2; }
+fn mask(n: i64) -> tensor<f64, [?]> {
+    var m: tensor<f64, [?]> = zeros(n);
+    for i in 0..half(n) { m[i] = 1.0; }
+    return m;
+}
+fn cfg(n: i64) -> Cfg { return Cfg { scale: 0.5, shift: half(n) }; }
+fn f(x: tensor<f64, [?]>) -> f64 {
+    let n = shape(x, 0);
+    let c = cfg(n);
+    let m = mask(n);
+    return sum(x * x * m) * c.scale + x[c.shift];
+}
+var x: tensor<f64, [?]> = zeros(4);
+x[1] = 0.75;
+print(gradcheck(f, x) < 0.0001, grad(f, x)[1]);
+fn h(x: tensor<f64, [?]>) -> f64 {
+    let c = detach(x);
+    return sum(x * c) + sum(detach(x * x));
+}
+fn k(x: f64) -> f64 { return x * detach(x) * 3.0; }
+var y: tensor<f64, [?]> = zeros(3);
+y[0] = 1.0;
+y[1] = -2.0;
+y[2] = 0.5;
+let gy = grad(h, y);
+print(gy[0], gy[1], gy[2], grad(k, 2.0), jvp(k, 2.0, 1.0));

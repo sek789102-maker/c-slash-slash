@@ -1,0 +1,207 @@
+// std/layers.c2 — transformer and convolution building blocks.
+//
+// Plain differentiable C// on `einsum`, `take` and `unfold`: call these inside a loss
+// function and `grad` derives the backward pass. Layouts: activations `[tokens,
+// features]`; attention heads `[tokens, heads, head_dim]`; images and volumes are
+// channels-last batches `[n, h, w, c]` / `[n, d, h, w, c]`, with convolution weights
+// `[k * k * c, c_out]` (rows ordered by kernel offset, then input channel, as `unfold`).
+
+import "std/random.c2";
+
+/// `x @ w + b`.
+fn linear(x: &tensor<f32, [?, ?]>, w: &tensor<f32, [?, ?]>, b: &tensor<f32, [?]>) -> tensor<f32, [?, ?]> {
+    return x @ w + b;
+}
+
+/// SiLU (swish): `x * sigmoid(x)`.
+fn silu(x: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    return x * sigmoid(x);
+}
+
+/// RMSNorm over the last axis (Zhang & Sennrich, 2019): `x / sqrt(mean(x^2) + eps) * g`.
+fn rms_norm(x: &tensor<f32, [?, ?]>, g: &tensor<f32, [?]>, eps: f32) -> tensor<f32, [?, ?]> {
+    let ms = reshape(sum(x * x, 1), shape(x, 0), 1) / shape(x, 1) as f32;
+    return x / sqrt(ms + eps) * g;
+}
+
+/// SwiGLU feed-forward (Shazeer, 2020): `(silu(x @ w1) * (x @ w3)) @ w2`.
+fn swiglu(x: &tensor<f32, [?, ?]>, w1: &tensor<f32, [?, ?]>, w3: &tensor<f32, [?, ?]>, w2: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    let a = x @ w1;
+    return (a * sigmoid(a) * (x @ w3)) @ w2;
+}
+
+/// Token embeddings: row `ids[i]` of `table` for every token `i`.
+fn embedding(table: &tensor<f32, [?, ?]>, ids: &tensor<i64, [?]>) -> tensor<f32, [?, ?]> {
+    return take(table, ids);
+}
+
+/// Rotary position embedding tables (Su et al., 2021): `cos` and `sin` of angle
+/// `pos * base^(-2j / d)` for positions `[0, t)` and pairs `j < d / 2`.
+struct Rope {
+    cos: tensor<f32, [?, ?]>,
+    sin: tensor<f32, [?, ?]>,
+}
+
+/// Tables for `t` positions and head size `d` (even); `base` is usually 10000.
+fn rope_new(t: i64, d: i64, base: f64) -> Rope {
+    let p = d / 2;
+    var c: tensor<f32, [?, ?]> = zeros(t, p);
+    var s: tensor<f32, [?, ?]> = zeros(t, p);
+    for i in 0..t {
+        for j in 0..p {
+            let a = i as f64 * exp(-((2 * j) as f64) / d as f64 * log(base));
+            c[i, j] = cos(a) as f32;
+            s[i, j] = sin(a) as f32;
+        }
+    }
+    return Rope { cos: c, sin: s };
+}
+
+/// Rotates every pair `(x[2j], x[2j+1])` of each head of `x` `[t, heads, d]` by its
+/// position's angle (positions `0..t`).
+fn rope(x: &tensor<f32, [?, ?, ?]>, r: &Rope) -> tensor<f32, [?, ?, ?]> {
+    let t = shape(x, 0);
+    let h = shape(x, 1);
+    let d = shape(x, 2);
+    let p = d / 2;
+    let x4 = reshape(clone(x), t, h, p, 2);
+    // (a, b) -> (-b, a): the quarter turn that sin multiplies.
+    let turn: tensor<f32, [2, 2]> = [0, 1, -1, 0];
+    let c = reshape(clone(r.cos[0..t, ..]), t, 1, p, 1);
+    let s = reshape(clone(r.sin[0..t, ..]), t, 1, p, 1);
+    return reshape(x4 * c + einsum("thpj,jk->thpk", x4, turn) * s, t, h, d);
+}
+
+/// Additive causal mask for `t` tokens: 0 at and below the diagonal, -1e9 above it.
+fn causal_mask(t: i64) -> tensor<f32, [?, ?]> {
+    var m: tensor<f32, [?, ?]> = zeros(t, t);
+    for i in 0..t {
+        for j in i + 1..t {
+            m[i, j] = -1000000000.0;
+        }
+    }
+    return m;
+}
+
+/// Scaled dot-product attention per head (Vaswani et al., 2017): `q` `[t, h, d]`, `k`
+/// and `v` `[s, h, d]`, `mask` `[t, s]` added to the scores. Returns `[t, h, d]`.
+fn attention(q: &tensor<f32, [?, ?, ?]>, k: &tensor<f32, [?, ?, ?]>, v: &tensor<f32, [?, ?, ?]>, mask: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?, ?]> {
+    let scale = 1.0 / sqrt(shape(q, 2) as f32);
+    let scores = einsum("thd,shd->hts", q, k) * scale + reshape(clone(mask), 1, shape(q, 0), shape(k, 0));
+    return einsum("hts,shd->thd", softmax(scores), v);
+}
+
+/// Projections of a multi-head self-attention layer (`d` x `d` each).
+struct Attn {
+    wq: tensor<f32, [?, ?]>,
+    wk: tensor<f32, [?, ?]>,
+    wv: tensor<f32, [?, ?]>,
+    wo: tensor<f32, [?, ?]>,
+}
+
+/// Random projections (std `1/sqrt(d)`).
+fn attn_new(r: &mut Rng, d: i64) -> Attn {
+    let std = 1.0 / sqrt(d as f32);
+    return Attn { wq: randn(r, d, d, std), wk: randn(r, d, d, std), wv: randn(r, d, d, std), wo: randn(r, d, d, std) };
+}
+
+/// Self-attention of `x` `[t, d]` with `heads` heads, rotary positions and `mask`.
+fn self_attention(a: &Attn, x: &tensor<f32, [?, ?]>, heads: i64, r: &Rope, mask: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    let t = shape(x, 0);
+    let hd = shape(x, 1) / heads;
+    let q = rope(reshape(x @ a.wq, t, heads, hd), r);
+    let k = rope(reshape(x @ a.wk, t, heads, hd), r);
+    let v = reshape(x @ a.wv, t, heads, hd);
+    return reshape(attention(q, k, v, mask), t, shape(x, 1)) @ a.wo;
+}
+
+/// A pre-norm transformer block: RMSNorm, attention, RMSNorm, SwiGLU, with residuals.
+struct Block {
+    attn: Attn,
+    norm1: tensor<f32, [?]>,
+    norm2: tensor<f32, [?]>,
+    w1: tensor<f32, [?, ?]>,
+    w3: tensor<f32, [?, ?]>,
+    w2: tensor<f32, [?, ?]>,
+}
+
+/// A block of width `d` with a SwiGLU hidden size `hidden`.
+fn block_new(r: &mut Rng, d: i64, hidden: i64) -> Block {
+    let si = 1.0 / sqrt(d as f32);
+    let so = 1.0 / sqrt(hidden as f32);
+    return Block {
+        attn: attn_new(r, d),
+        norm1: full(1.0, d),
+        norm2: full(1.0, d),
+        w1: randn(r, d, hidden, si),
+        w3: randn(r, d, hidden, si),
+        w2: randn(r, hidden, d, so),
+    };
+}
+
+/// `x + attn(norm(x))`, then `h + ffn(norm(h))`.
+fn block(b: &Block, x: &tensor<f32, [?, ?]>, heads: i64, r: &Rope, mask: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    let h = x + self_attention(b.attn, rms_norm(x, b.norm1, 0.00001), heads, r, mask);
+    return h + swiglu(rms_norm(h, b.norm2, 0.00001), b.w1, b.w3, b.w2);
+}
+
+/// Output size of a convolution or pooling window along one axis.
+fn conv_out(n: i64, k: i64, stride: i64, pad: i64) -> i64 {
+    return (n + 2 * pad - k) / stride + 1;
+}
+
+/// 1-D convolution of `x` `[n, l, c]` with `w` `[k * c, c_out]` and bias `b`.
+fn conv1d(x: &tensor<f32, [?, ?, ?]>, w: &tensor<f32, [?, ?]>, b: &tensor<f32, [?]>, k: i64, stride: i64, pad: i64) -> tensor<f32, [?, ?, ?]> {
+    let lo = conv_out(shape(x, 1), k, stride, pad);
+    return reshape(unfold(x, k, stride, pad) @ w + b, shape(x, 0), lo, shape(w, 1));
+}
+
+/// 2-D convolution of `x` `[n, h, w, c]` with `w` `[k * k * c, c_out]` and bias `b`.
+fn conv2d(x: &tensor<f32, [?, ?, ?, ?]>, w: &tensor<f32, [?, ?]>, b: &tensor<f32, [?]>, k: i64, stride: i64, pad: i64) -> tensor<f32, [?, ?, ?, ?]> {
+    let ho = conv_out(shape(x, 1), k, stride, pad);
+    let wo = conv_out(shape(x, 2), k, stride, pad);
+    return reshape(unfold(x, k, stride, pad) @ w + b, shape(x, 0), ho, wo, shape(w, 1));
+}
+
+/// 3-D convolution of `x` `[n, d, h, w, c]` with `w` `[k * k * k * c, c_out]` and bias `b`.
+fn conv3d(x: &tensor<f32, [?, ?, ?, ?, ?]>, w: &tensor<f32, [?, ?]>, b: &tensor<f32, [?]>, k: i64, stride: i64, pad: i64) -> tensor<f32, [?, ?, ?, ?, ?]> {
+    let d0 = conv_out(shape(x, 1), k, stride, pad);
+    let h0 = conv_out(shape(x, 2), k, stride, pad);
+    let w0 = conv_out(shape(x, 3), k, stride, pad);
+    return reshape(unfold(x, k, stride, pad) @ w + b, shape(x, 0), d0, h0, w0, shape(w, 1));
+}
+
+/// Causal depthwise convolution over time of one sequence `x` `[t, c]` with per-channel
+/// kernels `w` `[k, c]`: output `t` sees inputs `t - k + 1 ..= t` (as in Mamba).
+fn causal_conv1d(x: &tensor<f32, [?, ?]>, w: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    let t = shape(x, 0);
+    let c = shape(x, 1);
+    let k = shape(w, 0);
+    let cols = unfold(reshape(clone(x), 1, t, c), k, 1, k - 1);
+    return einsum("tkc,kc->tc", reshape(clone(cols[0..t, ..]), t, k, c), w);
+}
+
+/// Average pooling of `x` `[n, h, w, c]` over `k` x `k` windows with stride `k`.
+fn avg_pool2d(x: &tensor<f32, [?, ?, ?, ?]>, k: i64) -> tensor<f32, [?, ?, ?, ?]> {
+    let c = shape(x, 3);
+    let win = reshape(unfold(x, k, k, 0), -1, k * k, c);
+    return reshape(sum(win, 1) / (k * k) as f32, shape(x, 0), shape(x, 1) / k, shape(x, 2) / k, c);
+}
+
+/// Max pooling of `x` `[n, h, w, c]` over `k` x `k` windows with stride `k` (the
+/// gradient goes to the first maximum of each window).
+fn max_pool2d(x: &tensor<f32, [?, ?, ?, ?]>, k: i64) -> tensor<f32, [?, ?, ?, ?]> {
+    let c = shape(x, 3);
+    let win = reshape(unfold(x, k, k, 0), -1, k * k, c);
+    var m = clone(win[.., 0, ..]);
+    for i in 1..k * k {
+        // max(a, m) = relu(a - m) + m
+        m = relu(win[.., i, ..] - m) + m;
+    }
+    return reshape(m, shape(x, 0), shape(x, 1) / k, shape(x, 2) / k, c);
+}
+
+/// Mean over the spatial axes of `x` `[n, h, w, c]`: `[n, c]`.
+fn global_avg_pool(x: &tensor<f32, [?, ?, ?, ?]>) -> tensor<f32, [?, ?]> {
+    return einsum("nhwc->nc", x) / (shape(x, 1) * shape(x, 2)) as f32;
+}

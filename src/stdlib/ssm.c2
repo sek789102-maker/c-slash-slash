@@ -1,0 +1,86 @@
+// std/ssm.c2 — selective state-space models (Mamba: Gu & Dao, 2023).
+//
+// Each of `e` channels carries an `n`-dimensional state with a diagonal recurrence
+//   h_t = exp(dt_t * A) * h_{t-1} + dt_t * B_t * u_t,   y_t = C_t . h_t + D * u_t,
+// whose step size `dt_t` and projections `B_t`, `C_t` depend on the input: the model
+// chooses per token what to keep and what to forget. The scan runs once over the
+// sequence in O(t * e * n) time with no attention matrix, and is differentiated like any
+// loop. A Mamba block wraps it with an input projection, a causal depthwise convolution,
+// a SiLU gate and an output projection.
+
+import "std/random.c2";
+import "std/layers.c2";
+
+/// Softplus `log(1 + exp(x))`, written to stay finite for large `|x|`.
+fn softplus(x: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    let r = relu(x);
+    return r + log(1.0 + exp(x - 2.0 * r));
+}
+
+/// The selective scan: inputs `u` and steps `dt` `[t, e]`, state matrix `a` `[e, n]`
+/// (negative entries), input / output projections `b`, `c` `[t, n]`, skip `d` `[e]`.
+/// Returns `y` `[t, e]`.
+fn selective_scan(u: &tensor<f32, [?, ?]>, dt: &tensor<f32, [?, ?]>, a: &tensor<f32, [?, ?]>, b: &tensor<f32, [?, ?]>, c: &tensor<f32, [?, ?]>, d: &tensor<f32, [?]>) -> tensor<f32, [?, ?]> {
+    let t = shape(u, 0);
+    let e = shape(u, 1);
+    let n = shape(a, 1);
+    var h: tensor<f32, [?, ?]> = zeros(e, n);
+    var y: tensor<f32, [?, ?]> = zeros(t, e);
+    for i in 0..t {
+        let dti = reshape(clone(dt[i, ..]), e, 1);
+        h = exp(dti * a) * h + dti * reshape(clone(u[i, ..]), e, 1) * reshape(clone(b[i, ..]), 1, n);
+        y[i, ..] = einsum("en,n->e", h, c[i, ..]) + d * u[i, ..];
+    }
+    return y;
+}
+
+/// Parameters of a Mamba block of width `d` with inner width `e` and state size `n`.
+struct Mamba {
+    w_in: tensor<f32, [?, ?]>,
+    conv: tensor<f32, [?, ?]>,
+    w_dt: tensor<f32, [?, ?]>,
+    b_dt: tensor<f32, [?]>,
+    w_b: tensor<f32, [?, ?]>,
+    w_c: tensor<f32, [?, ?]>,
+    a_log: tensor<f32, [?, ?]>,
+    d: tensor<f32, [?]>,
+    w_out: tensor<f32, [?, ?]>,
+}
+
+/// A block with a causal convolution of width `k`. `A` starts at `-(1, 2, ..., n)` per
+/// channel (S4D-real) and the step sizes around 0.01..0.1.
+fn mamba_new(r: &mut Rng, d: i64, e: i64, n: i64, k: i64) -> Mamba {
+    var a_log: tensor<f32, [?, ?]> = zeros(e, n);
+    var b_dt: tensor<f32, [?]> = zeros(e);
+    for i in 0..e {
+        for j in 0..n {
+            a_log[i, j] = log((j + 1) as f32);
+        }
+        // softplus^-1 of a step between 0.01 and 0.1
+        let s = 0.01 * exp(2.3025851 * i as f32 / e as f32);
+        b_dt[i] = log(exp(s) - 1.0);
+    }
+    let sd = 1.0 / sqrt(d as f32);
+    let se = 1.0 / sqrt(e as f32);
+    return Mamba {
+        w_in: randn(r, d, 2 * e, sd),
+        conv: randn(r, k, e, 1.0 / sqrt(k as f32)),
+        w_dt: randn(r, e, e, se * 0.1),
+        b_dt: b_dt,
+        w_b: randn(r, e, n, se),
+        w_c: randn(r, e, n, se),
+        a_log: a_log,
+        d: full(1.0, e),
+        w_out: randn(r, e, d, se),
+    };
+}
+
+/// The block's output `[t, d]` for one sequence `x` `[t, d]` (no residual: add `x`).
+fn mamba(m: &Mamba, x: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    let e = shape(m.d, 0);
+    let xz = x @ m.w_in;
+    let u = silu(causal_conv1d(clone(xz[.., 0..e]), m.conv));
+    let dt = softplus(u @ m.w_dt + m.b_dt);
+    let y = selective_scan(u, dt, -exp(m.a_log), u @ m.w_b, u @ m.w_c, m.d);
+    return (y * silu(clone(xz[.., e..2 * e]))) @ m.w_out;
+}

@@ -14,6 +14,11 @@ pub const MODULES: &[(&str, &str)] = &[
     ("fp8", include_str!("fp8.c2")),
     ("lora", include_str!("lora.c2")),
     ("align", include_str!("align.c2")),
+    ("layers", include_str!("layers.c2")),
+    ("moe", include_str!("moe.c2")),
+    ("ssm", include_str!("ssm.c2")),
+    ("diffusion", include_str!("diffusion.c2")),
+    ("gnn", include_str!("gnn.c2")),
 ];
 
 /// Source of module `name` (without `std/` and `.c2`).

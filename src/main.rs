@@ -114,7 +114,7 @@ fn main() {
         _ => {}
     }
     let cli = parse_args(&args).unwrap_or_else(|e| {
-        eprintln!("error: {e}\n\n{USAGE}");
+        eprintln!("error: {}\n\n{USAGE}", e.trim_start_matches("error: "));
         exit(2);
     });
     let code = match cli.command.as_str() {

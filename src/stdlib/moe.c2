@@ -1,0 +1,117 @@
+// std/moe.c2 — sparse mixture-of-experts layers (Shazeer et al., 2017; Switch
+// Transformer, Fedus et al., 2021; Mixtral, Jiang et al., 2024).
+//
+// A router scores every token for every expert; each token goes to its top-k experts,
+// whose outputs are mixed with the router probabilities renormalized over the chosen
+// experts. Tokens are gathered per expert with `take` and the results summed back with
+// `scatter_add`, so each expert runs dense matrix products over only its own tokens.
+// The routing decision is a constant of the backward pass (`detach`); gradients reach the
+// router through the mixing weights and the balance loss.
+
+import "std/random.c2";
+
+/// A router `[d, experts]` and SwiGLU experts: `w1[e]`, `w3[e]` `[d, hidden]`, `w2[e]`
+/// `[hidden, d]`.
+struct Moe {
+    router: tensor<f32, [?, ?]>,
+    w1: tensor<f32, [?, ?, ?]>,
+    w3: tensor<f32, [?, ?, ?]>,
+    w2: tensor<f32, [?, ?, ?]>,
+}
+
+/// A layer of width `d` with `experts` experts of hidden size `hidden`.
+fn moe_new(r: &mut Rng, d: i64, hidden: i64, experts: i64) -> Moe {
+    var w1: tensor<f32, [?, ?, ?]> = zeros(experts, d, hidden);
+    var w3: tensor<f32, [?, ?, ?]> = zeros(experts, d, hidden);
+    var w2: tensor<f32, [?, ?, ?]> = zeros(experts, hidden, d);
+    let si = 1.0 / sqrt(d as f32);
+    let so = 1.0 / sqrt(hidden as f32);
+    for e in 0..experts {
+        w1[e, .., ..] = randn(r, d, hidden, si);
+        w3[e, .., ..] = randn(r, d, hidden, si);
+        w2[e, .., ..] = randn(r, hidden, d, so);
+    }
+    return Moe { router: randn(r, d, experts, si), w1: w1, w3: w3, w2: w2 };
+}
+
+/// Router probabilities `[t, experts]` of tokens `x` `[t, d]`.
+fn moe_probs(m: &Moe, x: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    return softmax(x @ m.router);
+}
+
+/// The top-`k` experts of every token as a 0/1 matrix `[t, experts]` (ties go to the
+/// lower index).
+fn moe_route(p: &tensor<f32, [?, ?]>, k: i64) -> tensor<f32, [?, ?]> {
+    let t = shape(p, 0);
+    let n = shape(p, 1);
+    var sel: tensor<f32, [?, ?]> = zeros(t, n);
+    for i in 0..t {
+        for j in 0..k {
+            var best: i64 = -1;
+            var bv: f32 = 0.0;
+            for e in 0..n {
+                if sel[i, e] == 0.0 && (best < 0 || p[i, e] > bv) {
+                    best = e;
+                    bv = p[i, e];
+                }
+            }
+            sel[i, best] = 1.0;
+        }
+    }
+    return sel;
+}
+
+/// Indices of the tokens routed to expert `e` (`sel` from `moe_route`).
+fn moe_tokens(sel: &tensor<f32, [?, ?]>, e: i64) -> tensor<i64, [?]> {
+    var n: i64 = 0;
+    for i in 0..shape(sel, 0) {
+        if sel[i, e] > 0.0 {
+            n += 1;
+        }
+    }
+    var ids: tensor<i64, [?]> = zeros(n);
+    var j: i64 = 0;
+    for i in 0..shape(sel, 0) {
+        if sel[i, e] > 0.0 {
+            ids[j] = i;
+            j += 1;
+        }
+    }
+    return ids;
+}
+
+/// The layer's output `[t, d]` for tokens `x` `[t, d]`, `k` experts per token.
+fn moe(m: &Moe, x: &tensor<f32, [?, ?]>, k: i64) -> tensor<f32, [?, ?]> {
+    let t = shape(x, 0);
+    let p = moe_probs(m, x);
+    let sel = moe_route(detach(p), k);
+    let picked = p * sel;
+    let gates = picked / reshape(sum(picked, 1), t, 1);
+    var out = zeros_like(x);
+    for e in 0..shape(sel, 1) {
+        let ids = moe_tokens(sel, e);
+        let n = shape(ids, 0);
+        if n > 0 {
+            let xe = take(x, ids);
+            let a = xe @ m.w1[e, .., ..];
+            let h = (a * sigmoid(a) * (xe @ m.w3[e, .., ..])) @ m.w2[e, .., ..];
+            out = out + scatter_add(h * reshape(take(gates[.., e], ids), n, 1), ids, t);
+        }
+    }
+    return out;
+}
+
+/// Switch-Transformer balance loss `experts * sum_e f_e * P_e`: `f_e` the share of routed
+/// slots that went to expert `e` (a constant), `P_e` its mean router probability. It is
+/// 1 when the load is even; add it to the loss with a small weight (e.g. 0.01).
+fn moe_balance_loss(m: &Moe, x: &tensor<f32, [?, ?]>, k: i64) -> f32 {
+    let p = moe_probs(m, x);
+    let sel = moe_route(detach(p), k);
+    let t = shape(x, 0) as f32;
+    return shape(p, 1) as f32 * sum(sum(sel, 0) / (t * k as f32) * (sum(p, 0) / t));
+}
+
+/// Tokens per expert (`[experts]`), for monitoring the load.
+fn moe_load(m: &Moe, x: &tensor<f32, [?, ?]>, k: i64) -> tensor<f32, [?]> {
+    return sum(moe_route(moe_probs(m, x), k), 0);
+}

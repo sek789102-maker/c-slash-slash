@@ -7,8 +7,8 @@ fn fmt(s: &str) -> String {
 
 #[test]
 fn spacing_and_indentation() {
-    let src = "fn f(a:&mut Vec2,n:i64)->i64{\nif n<2{return -n;}\nvar t:tensor<f32,[?,?]> =zeros(n,n);\n  return a.x*2+t[0,0..2];\n}\n";
-    let want = "fn f(a: &mut Vec2, n: i64) -> i64 {\n    if n < 2 { return -n; }\n    var t: tensor<f32, [?, ?]> = zeros(n, n);\n    return a.x * 2 + t[0, 0..2];\n}\n";
+    let src = "fn f(a:&mut Vec2,n:i64)->i64{\nif n<2{return -n;}\nvar t:tensor<f32,[?,?]> =zeros(n,n);\n  return a.x*2+t[0,0..2]+t[1,..][0]+w[..,1,..,..2];\n}\n";
+    let want = "fn f(a: &mut Vec2, n: i64) -> i64 {\n    if n < 2 { return -n; }\n    var t: tensor<f32, [?, ?]> = zeros(n, n);\n    return a.x * 2 + t[0, 0..2] + t[1, ..][0] + w[.., 1, .., ..2];\n}\n";
     assert_eq!(fmt(src), want);
     assert_eq!(fmt("var v: vec<f32>= x;"), "var v: vec<f32>= x;\n");
 }

@@ -7,6 +7,7 @@
 mod call;
 mod expr;
 mod ext;
+mod model;
 mod nn;
 pub mod num;
 mod place;

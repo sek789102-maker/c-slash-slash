@@ -1,0 +1,173 @@
+// Two model families beyond attention, trained from scratch:
+//  1. Mamba (std/ssm.c2): a selective state-space block reads a sequence once, in
+//     linear time, and must remember its first token past 11 distractors. The scan is
+//     an ordinary loop; `grad` differentiates through it.
+//  2. A diffusion model (std/diffusion.c2) learns a ring-shaped 2-D distribution: an MLP
+//     is trained to predict the noise added at a random one of 50 steps (linear betas
+//     0.001 .. 0.2), then generates new points from pure Gaussian noise with 10
+//     deterministic DDIM steps.
+
+import "std/ssm.c2";
+import "std/diffusion.c2";
+import "std/align.c2";
+import "std/optim.c2";
+
+// ---- 1. Mamba: remember the first token ----
+
+const KEYS: i64 = 4;   // tokens 0..3 are keys, 4..7 distractors
+const LEN: i64 = 12;
+
+struct Mem {
+    emb: tensor<f32, [?, ?]>,
+    ssm: Mamba,
+    norm: tensor<f32, [?]>,
+    out: tensor<f32, [?, ?]>,
+}
+
+/// Key logits `[LEN, KEYS]` at every position.
+fn mem_logits(m: &Mem, toks: &tensor<i64, [?]>) -> tensor<f32, [?, ?]> {
+    let x = embedding(m.emb, toks);
+    let h = x + mamba(m.ssm, x);
+    return rms_norm(h, m.norm, 0.00001) @ m.out;
+}
+
+/// Every position from the second on is asked for the first token.
+fn mem_loss(m: &Mem, data: &tensor<i64, [?, ?]>) -> f32 {
+    var total: f32 = 0.0;
+    var want: tensor<i64, [?]> = zeros(LEN - 1);
+    for b in 0..shape(data, 0) {
+        for i in 0..LEN - 1 {
+            want[i] = data[b, 0];
+        }
+        let lg = mem_logits(m, clone(data[b, ..]));
+        total = total + softmax_cross_entropy(clone(lg[1..LEN, ..]), want);
+    }
+    return total / shape(data, 0) as f32;
+}
+
+fn sequences(r: &mut Rng, n: i64) -> tensor<i64, [?, ?]> {
+    var d: tensor<i64, [?, ?]> = zeros(n, LEN);
+    for b in 0..n {
+        d[b, 0] = rng_range(r, 0, KEYS);
+        for i in 1..LEN {
+            d[b, i] = rng_range(r, KEYS, 2 * KEYS);
+        }
+    }
+    return d;
+}
+
+/// Percentage of sequences whose last position recalls the first token.
+fn recall(m: &Mem, data: &tensor<i64, [?, ?]>) -> f32 {
+    var right: f32 = 0.0;
+    for b in 0..shape(data, 0) {
+        let lg = mem_logits(m, clone(data[b, ..]));
+        var best: i64 = 0;
+        for k in 1..KEYS {
+            if lg[LEN - 1, k] > lg[LEN - 1, best] {
+                best = k;
+            }
+        }
+        if best == data[b, 0] {
+            right += 1.0;
+        }
+    }
+    return right * 100.0 / shape(data, 0) as f32;
+}
+
+// ---- 2. Diffusion: a ring ----
+
+struct Denoiser {
+    wx: tensor<f32, [?, ?]>,
+    wt: tensor<f32, [?, ?]>,
+    b1: tensor<f32, [?]>,
+    w2: tensor<f32, [?, ?]>,
+    b2: tensor<f32, [?]>,
+    w3: tensor<f32, [?, ?]>,
+    b3: tensor<f32, [?]>,
+}
+
+/// Predicted noise for points `x` `[n, 2]` at steps `t`: an MLP on `[x, embed(t)]`.
+fn denoise(m: &Denoiser, x: &tensor<f32, [?, ?]>, t: &tensor<i64, [?]>) -> tensor<f32, [?, ?]> {
+    let h = silu(x @ m.wx + timestep_embedding(t, 16) @ m.wt + m.b1);
+    return linear(silu(linear(h, m.w2, m.b2)), m.w3, m.b3);
+}
+
+fn denoise_loss(m: &Denoiser, x: &tensor<f32, [?, ?]>, noise: &tensor<f32, [?, ?]>, t: &tensor<i64, [?]>) -> f32 {
+    return diffusion_loss(denoise(m, x, t), noise);
+}
+
+/// `n` points on the unit circle, jittered by 0.03.
+fn ring(r: &mut Rng, n: i64) -> tensor<f32, [?, ?]> {
+    var p: tensor<f32, [?, ?]> = zeros(n, 2);
+    for i in 0..n {
+        let a = rng_f64(r) * 6.283185307179586;
+        p[i, 0] = (cos(a) + 0.03 * rng_normal(r)) as f32;
+        p[i, 1] = (sin(a) + 0.03 * rng_normal(r)) as f32;
+    }
+    return p;
+}
+
+/// Share of points whose distance from the origin is within 0.25 of 1, in percent.
+fn on_ring(p: &tensor<f32, [?, ?]>) -> f32 {
+    var hits: f32 = 0.0;
+    for i in 0..shape(p, 0) {
+        let d = sqrt(p[i, 0] * p[i, 0] + p[i, 1] * p[i, 1]);
+        if d > 0.75 && d < 1.25 {
+            hits += 1.0;
+        }
+    }
+    return hits * 100.0 / shape(p, 0) as f32;
+}
+
+var r = rng_new(5);
+
+let e = 16;
+var mem = Mem { emb: randn(r, 2 * KEYS, e, 1.0), ssm: mamba_new(r, e, 32, 8, 4), norm: full(1.0, e), out: randn(r, e, KEYS, 0.25) };
+var opt = adamw(numel(mem), 0.01, 0.0);
+for step in 0..300 {
+    let data = sequences(r, 16);
+    var p = flatten(mem);
+    adamw_step(opt, p, flatten(grad(mem_loss, mem, data)));
+    unflatten(mem, p);
+}
+let test = sequences(r, 100);
+print("mamba:", numel(mem), "parameters; recalls the first of", LEN, "tokens:", recall(mem, test), "% (chance 25 %)");
+
+let steps = 50;
+let sched = diffusion_linear(steps, 0.001, 0.2);
+var dn = Denoiser {
+    wx: randn(r, 2, 64, 0.7),
+    wt: randn(r, 16, 64, 0.25),
+    b1: zeros(64),
+    w2: randn(r, 64, 64, 0.125),
+    b2: zeros(64),
+    w3: randn(r, 64, 2, 0.125),
+    b3: zeros(2),
+};
+var od = adamw(numel(dn), 0.005, 0.0);
+var t: tensor<i64, [?]> = zeros(128);
+for step in 0..1500 {
+    let x0 = ring(r, 128);
+    let noise = gaussian(r, 128, 2);
+    for i in 0..128 {
+        t[i] = rng_range(r, 0, steps);
+    }
+    let xt = q_sample(sched, x0, noise, t);
+    var p = flatten(dn);
+    adamw_step(od, p, flatten(grad(denoise_loss, dn, xt, noise, t)));
+    unflatten(dn, p);
+}
+// Generate: 10 DDIM steps 49, 44, ..., 4 and then down to the data.
+var x = gaussian(r, 500, 2);
+print("diffusion: in pure noise 20 to 40 % of points are near the ring:", on_ring(x) > 20.0 && on_ring(x) < 40.0);
+var at: tensor<i64, [?]> = zeros(500);
+var s = steps - 1;
+while s >= 0 {
+    for i in 0..500 {
+        at[i] = s;
+    }
+    let eps = denoise(dn, x, at);
+    x = ddim_step(sched, x, eps, s, s - 5);
+    s -= 5;
+}
+print("after 10 DDIM steps more than 90 % are near the ring:", on_ring(x) > 90.0);

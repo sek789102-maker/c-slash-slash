@@ -12,7 +12,7 @@ use crate::diagnostics::{err, Result};
 use crate::sema::owned;
 use crate::types::{Dim, Type};
 
-const ZERO_GRAD: &[&str] = &["step", "sign", "round", "floor", "ceil", "zeros_like", "zeros", "shape", "numel"];
+const ZERO_GRAD: &[&str] = &["step", "sign", "round", "floor", "ceil", "zeros_like", "zeros", "shape", "numel", "detach"];
 
 fn is_ident(s: &str) -> bool {
     s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')
@@ -303,6 +303,7 @@ impl Ctx<'_> {
                 self.line(ind, &format!("unflatten({z}, {g});"));
                 self.adj(r, &args[0], &z, ind)
             }
+            n if crate::sema::MODEL_BUILTINS.contains(&n) => self.adj_model(r, e, n, args, g, ind),
             _ => err(
                 format!("no derivative rule for `{name}` (give the enclosing function one with `@grad(rule)`)"),
                 e.span,

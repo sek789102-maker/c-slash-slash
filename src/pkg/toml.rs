@@ -1,6 +1,7 @@
 //! A small TOML subset, enough for `c2.toml` and `c2.lock`: `[table]` headers,
 //! `key = value` with strings, integers, booleans, string arrays and inline tables
-//! of those, plus `#` comments. Errors carry the line number.
+//! of those, plus `#` comments; strings are basic (`"..."`, escapes `\n \t \" \\`) or
+//! literal (`'...'`, no escapes). Errors carry the line number.
 
 use std::collections::BTreeMap;
 
@@ -72,11 +73,15 @@ fn unquote_key(k: &str) -> Option<String> {
 
 /// Removes a `#` comment that is not inside a string.
 fn strip_comment(line: &str) -> &str {
-    let mut in_str = false;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
     for (i, c) in line.char_indices() {
-        match c {
-            '"' => in_str = !in_str,
-            '#' if !in_str => return &line[..i],
+        match (quote, c) {
+            (Some('"'), _) if escaped => escaped = false,
+            (Some('"'), '\\') => escaped = true,
+            (Some(q), c) if c == q => quote = None,
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '#') => return &line[..i],
             _ => {}
         }
     }
@@ -106,6 +111,7 @@ impl ValueParser {
         self.ws();
         match self.s.get(self.i) {
             Some('"') => self.string().map(Value::Str),
+            Some('\'') => self.literal().map(Value::Str),
             Some('[') => {
                 self.i += 1;
                 let mut items = Vec::new();
@@ -169,7 +175,10 @@ impl ValueParser {
                         Some('n') => '\n',
                         Some('t') => '\t',
                         Some(c @ ('"' | '\\')) => c,
-                        _ => return Err("unsupported escape".into()),
+                        _ => {
+                            let shown = esc.map(|c| format!("\\{c}")).unwrap_or_else(|| "\\".into());
+                            return Err(format!("unsupported escape `{shown}` (write paths with `/`, or in 'single quotes')"));
+                        }
                     });
                     self.i += 2;
                 }
@@ -179,6 +188,24 @@ impl ValueParser {
                 }
             }
         }
+    }
+
+    /// A literal string `'...'`: no escapes (Windows paths).
+    fn literal(&mut self) -> Result<String, String> {
+        self.i += 1;
+        let start = self.i;
+        while let Some(c) = self.s.get(self.i) {
+            match c {
+                '\'' => {
+                    let out = self.s[start..self.i].iter().collect();
+                    self.i += 1;
+                    return Ok(out);
+                }
+                '\n' => break,
+                _ => self.i += 1,
+            }
+        }
+        Err("unterminated string".into())
     }
 }
 
@@ -204,6 +231,17 @@ mod tests {
         assert_eq!(doc["build"]["opt"], Value::Int(3));
         let Value::Table(t) = &doc["dependencies"]["x-y"] else { panic!() };
         assert_eq!(t["git"].as_str(), Some("https://h/x#y"));
+    }
+
+    #[test]
+    fn literal_strings_hold_windows_paths() {
+        let doc = parse("[d]\na = { git = 'C:\\Users\\me\\nn#1', rev = \"v\\\"1#\" } # note\nb = '\\\\?\\C:\\x'\n").unwrap();
+        let Value::Table(t) = &doc["d"]["a"] else { panic!() };
+        assert_eq!(t["git"].as_str(), Some("C:\\Users\\me\\nn#1"));
+        assert_eq!(t["rev"].as_str(), Some("v\"1#"));
+        assert_eq!(doc["d"]["b"].as_str(), Some("\\\\?\\C:\\x"));
+        let err = parse("[d]\na = \"C:\\Users\"\n").unwrap_err();
+        assert!(err.contains("unsupported escape `\\U`") && err.contains("single quotes"), "{err}");
     }
 
     #[test]

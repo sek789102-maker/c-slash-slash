@@ -1,0 +1,113 @@
+// std/diffusion.c2 — denoising diffusion models (DDPM: Ho et al., 2020; DDIM: Song et
+// al., 2021; cosine schedule: Nichol & Dhariwal, 2021).
+//
+// Training: pick a step `t` per example, mix the clean data with Gaussian noise
+// (`q_sample`) and train a network to predict that noise (`diffusion_loss`). Sampling:
+// start from pure noise and apply `ddpm_step` (stochastic, every step) or `ddim_step`
+// (deterministic, any subsequence of steps) down to step 0.
+
+import "std/random.c2";
+
+/// A noise schedule: `beta[t]` and the cumulative `alpha_bar[t] = prod (1 - beta)`.
+struct Diffusion {
+    beta: tensor<f32, [?]>,
+    alpha_bar: tensor<f32, [?]>,
+}
+
+/// A schedule from target cumulative products `ab[t]`: betas `1 - ab[t] / ab[t - 1]`
+/// capped at 0.999, and `alpha_bar` rebuilt from the capped betas.
+fn diffusion_from_alpha_bar(ab: &tensor<f64, [?]>) -> Diffusion {
+    let steps = shape(ab, 0);
+    var beta: tensor<f32, [?]> = zeros(steps);
+    var alpha_bar: tensor<f32, [?]> = zeros(steps);
+    var prev: f64 = 1.0;
+    var acc: f64 = 1.0;
+    for t in 0..steps {
+        let b = min(1.0 - ab[t] / prev, 0.999);
+        acc = acc * (1.0 - b);
+        beta[t] = b as f32;
+        alpha_bar[t] = acc as f32;
+        prev = ab[t];
+    }
+    return Diffusion { beta: beta, alpha_bar: alpha_bar };
+}
+
+/// Linear betas from `beta_start` to `beta_end` (DDPM uses 1e-4 .. 0.02 over 1000 steps).
+fn diffusion_linear(steps: i64, beta_start: f64, beta_end: f64) -> Diffusion {
+    var ab: tensor<f64, [?]> = zeros(steps);
+    var acc: f64 = 1.0;
+    for t in 0..steps {
+        let b = beta_start + (beta_end - beta_start) * t as f64 / max(steps - 1, 1) as f64;
+        acc = acc * (1.0 - b);
+        ab[t] = acc;
+    }
+    return diffusion_from_alpha_bar(ab);
+}
+
+/// The cosine schedule `alpha_bar(t) = cos^2(((t / T) + s) / (1 + s) * pi / 2)`, s = 0.008.
+fn diffusion_cosine(steps: i64) -> Diffusion {
+    var ab: tensor<f64, [?]> = zeros(steps);
+    let s = 0.008;
+    let f0 = cos(s / (1.0 + s) * 1.5707963267948966);
+    for t in 0..steps {
+        let f = cos(((t + 1) as f64 / steps as f64 + s) / (1.0 + s) * 1.5707963267948966);
+        ab[t] = f * f / (f0 * f0);
+    }
+    return diffusion_from_alpha_bar(ab);
+}
+
+/// Noised data `sqrt(ab_t) * x0 + sqrt(1 - ab_t) * noise` with a step `t[i]` per row.
+fn q_sample(s: &Diffusion, x0: &tensor<f32, [?, ?]>, noise: &tensor<f32, [?, ?]>, t: &tensor<i64, [?]>) -> tensor<f32, [?, ?]> {
+    let ab = reshape(take(s.alpha_bar, t), shape(x0, 0), 1);
+    return sqrt(ab) * x0 + sqrt(1.0 - ab) * noise;
+}
+
+/// Sinusoidal embeddings `[n, dim]` of steps `t` `[n]`: `sin(t * f_j)` then `cos(t * f_j)`
+/// with frequencies `f_j = 10000^(-j / (dim / 2))`.
+fn timestep_embedding(t: &tensor<i64, [?]>, dim: i64) -> tensor<f32, [?, ?]> {
+    let n = shape(t, 0);
+    let half = dim / 2;
+    var emb: tensor<f32, [?, ?]> = zeros(n, dim);
+    for i in 0..n {
+        for j in 0..half {
+            let a = t[i] as f64 * exp(-log(10000.0) * j as f64 / half as f64);
+            emb[i, j] = sin(a) as f32;
+            emb[i, half + j] = cos(a) as f32;
+        }
+    }
+    return emb;
+}
+
+/// Mean squared error between the predicted and the true noise.
+fn diffusion_loss(pred: &tensor<f32, [?, ?]>, noise: &tensor<f32, [?, ?]>) -> f32 {
+    let d = pred - noise;
+    return sum(d * d) / numel(pred) as f32;
+}
+
+/// One DDPM ancestral step from `xt` (step `t`) given the predicted noise `eps`; `z` is
+/// fresh standard normal noise (unused at `t = 0`).
+fn ddpm_step(s: &Diffusion, xt: &tensor<f32, [?, ?]>, eps: &tensor<f32, [?, ?]>, t: i64, z: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    let beta = s.beta[t];
+    let mean = (xt - eps * (beta / sqrt(1.0 - s.alpha_bar[t]))) / sqrt(1.0 - beta);
+    var sigma = sqrt(beta);
+    if t == 0 {
+        sigma = 0.0;
+    }
+    return mean + z * sigma;
+}
+
+/// One deterministic DDIM step from step `t` to step `t_prev` (`-1`: the clean data).
+fn ddim_step(s: &Diffusion, xt: &tensor<f32, [?, ?]>, eps: &tensor<f32, [?, ?]>, t: i64, t_prev: i64) -> tensor<f32, [?, ?]> {
+    let ab = s.alpha_bar[t];
+    var ab_prev: f32 = 1.0;
+    if t_prev >= 0 {
+        ab_prev = s.alpha_bar[t_prev];
+    }
+    let x0 = (xt - eps * sqrt(1.0 - ab)) / sqrt(ab);
+    return x0 * sqrt(ab_prev) + eps * sqrt(1.0 - ab_prev);
+}
+
+/// Standard normal noise `[rows, cols]`.
+fn gaussian(r: &mut Rng, rows: i64, cols: i64) -> tensor<f32, [?, ?]> {
+    return randn(r, rows, cols, 1.0);
+}

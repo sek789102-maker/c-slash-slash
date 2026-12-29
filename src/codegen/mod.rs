@@ -10,6 +10,7 @@ mod ext;
 mod items;
 mod kernels;
 mod loops;
+mod model;
 mod stmt;
 mod tensor;
 #[cfg(test)]

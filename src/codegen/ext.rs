@@ -19,6 +19,7 @@ impl Gen<'_> {
         };
         Some(match name {
             "zeros_like" | "clone" | "flatten" => format!("c2rt::{name}({})", self.expr(&args[0])),
+            "detach" => format!("c2rt::clone({})", self.expr(&args[0])),
             "numel" => format!("c2rt::numel_all({})", self.expr(&args[0])),
             "full_like" => {
                 let v = convert(tensor_parts(t).0, &self.expr(&args[1]));

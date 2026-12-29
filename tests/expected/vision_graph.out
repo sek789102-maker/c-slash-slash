@@ -1,0 +1,5 @@
+2-D CNN: 691 parameters; bar orientation, held-out accuracy 100.0 % (chance 33.3 %)
+3-D CNN: 75 parameters; plane axis, held-out accuracy 100.0 %
+graph: 30 nodes, 80 edges; labels seen for 6 nodes
+GCN accuracy on the other 24: 100.0 %
+GAT accuracy on the other 24: 95.8 %

@@ -59,6 +59,7 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
 | `src/driver.rs`    | Module loading (`import`), pipeline, host compiler & backend choice, `-march/-mcpu=native` probe |
 | `src/pkg/`         | Package manager: `c2.toml` (TOML subset parser), dependencies, git fetch, `c2.lock`, import resolution |
 | `src/stdlib/`      | Standard library modules (`*.c2`, embedded with `include_str!`)        |
+| model builtins     | `einsum take scatter_add unfold fold`: typing `sema/model.rs` (spec parsing and contraction planning `sema/einsum.rs`), C++ `runtime/model.rs` + `codegen/model.rs`, interpreter `interp/model.rs`, derivatives `ad/model.rs`; layers in `stdlib/{layers,moe,ssm,diffusion,gnn}.c2` |
 | `src/fmt/`         | Formatter: lossless tokens (`lexer::tokenize_raw`) → token roles → printer |
 | `src/source.rs`    | Source map: file table used by spans, diagnostics and `#line`          |
 | `src/token.rs`     | Tokens and spans (`file:line:col`)                                     |
@@ -166,7 +167,8 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
 ## Workflow
 - Build: `cargo build --release`; test: `cargo test`; lint: `cargo clippy --all-targets`
 - Run: `cargo run --release -- run examples/hello.c2`
-- Examples: `hello`, `god_mode` (showcase), `lang_tour` (+ `lib/geometry.c2`), `tensor_ops`, `gpu_saxpy`, `stdlib_tour`;
+- Examples: `hello`, `god_mode` (showcase), `lang_tour` (+ `lib/geometry.c2`), `tensor_ops`, `gpu_saxpy`, `stdlib_tour`,
+  `autodiff`, `train_toolkit`, `finetune_align`, `transformer_lm`, `transformer_moe`, `vision_graph`, `mamba_diffusion`;
   benchmarks: `ai_bench`, `transformer_hw_control`. Expected outputs: `tests/expected/`.
 - Tests: unit tests next to each module (`lexer/tests.rs`, `parser/tests.rs`,
   `sema/tests/`, `ir/tests.rs`, `codegen/tests.rs`, `fmt/tests.rs`, `pkg/tests.rs`);

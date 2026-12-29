@@ -218,3 +218,92 @@ Language-model losses: cross-entropy from logits, distillation, DPO, GRPO.
 | `fn dpo_accuracy(pc: &tensor<f32, [?]>, pr: &tensor<f32, [?]>, rc: &tensor<f32, [?]>, rr: &tensor<f32, [?]>) -> f32` | Fraction of pairs where the policy prefers the chosen answer more than the reference does. |
 | `fn group_advantages(rewards: &tensor<f32, [?]>) -> tensor<f32, [?]>` | GRPO advantages (Shao et al., 2024) for one group of answers to the same prompt: rewards normalized by the group's mean and standard deviation. |
 | `fn grpo_loss(logp: &tensor<f32, [?]>, logp_old: &tensor<f32, [?]>, logp_ref: &tensor<f32, [?]>, adv: &tensor<f32, [?]>, clip_eps: f32, kl_beta: f32) -> f32` | GRPO / PPO clipped policy loss for a group: sequence log-probabilities under the current policy (`logp`), the policy that sampled them (`logp_old`) and the reference (`logp_ref`), with advantages `adv`. `clip_eps` about 0.2; `kl_beta` weights the unbiased KL estimate `exp(r) - r - 1` to the reference. |
+
+## std/layers
+
+Model layers: linear, RMSNorm, SwiGLU, embeddings, RoPE, causal multi-head attention, a pre-norm transformer block, 1-/2-/3-D and causal convolution, pooling. See [models.md](models.md).
+
+| Declaration | Description |
+|---|---|
+| `fn linear(x: &tensor<f32, [?, ?]>, w: &tensor<f32, [?, ?]>, b: &tensor<f32, [?]>) -> tensor<f32, [?, ?]>` | `x @ w + b`. |
+| `fn silu(x: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | SiLU (swish): `x * sigmoid(x)`. |
+| `fn rms_norm(x: &tensor<f32, [?, ?]>, g: &tensor<f32, [?]>, eps: f32) -> tensor<f32, [?, ?]>` | RMSNorm over the last axis (Zhang & Sennrich, 2019): `x / sqrt(mean(x^2) + eps) * g`. |
+| `fn swiglu(x: &tensor<f32, [?, ?]>, w1: &tensor<f32, [?, ?]>, w3: &tensor<f32, [?, ?]>, w2: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | SwiGLU feed-forward (Shazeer, 2020): `(silu(x @ w1) * (x @ w3)) @ w2`. |
+| `fn embedding(table: &tensor<f32, [?, ?]>, ids: &tensor<i64, [?]>) -> tensor<f32, [?, ?]>` | Token embeddings: row `ids[i]` of `table` for every token `i`. |
+| `struct Rope { ... }` | Rotary position embedding tables (Su et al., 2021): `cos` and `sin` of angle `pos * base^(-2j / d)` for positions `[0, t)` and pairs `j < d / 2`. |
+| `fn rope_new(t: i64, d: i64, base: f64) -> Rope` | Tables for `t` positions and head size `d` (even); `base` is usually 10000. |
+| `fn rope(x: &tensor<f32, [?, ?, ?]>, r: &Rope) -> tensor<f32, [?, ?, ?]>` | Rotates every pair `(x[2j], x[2j+1])` of each head of `x` `[t, heads, d]` by its position's angle (positions `0..t`). |
+| `fn causal_mask(t: i64) -> tensor<f32, [?, ?]>` | Additive causal mask for `t` tokens: 0 at and below the diagonal, -1e9 above it. |
+| `fn attention(q: &tensor<f32, [?, ?, ?]>, k: &tensor<f32, [?, ?, ?]>, v: &tensor<f32, [?, ?, ?]>, mask: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?, ?]>` | Scaled dot-product attention per head (Vaswani et al., 2017): `q` `[t, h, d]`, `k` and `v` `[s, h, d]`, `mask` `[t, s]` added to the scores. Returns `[t, h, d]`. |
+| `struct Attn { ... }` | Projections of a multi-head self-attention layer (`d` x `d` each). |
+| `fn attn_new(r: &mut Rng, d: i64) -> Attn` | Random projections (std `1/sqrt(d)`). |
+| `fn self_attention(a: &Attn, x: &tensor<f32, [?, ?]>, heads: i64, r: &Rope, mask: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | Self-attention of `x` `[t, d]` with `heads` heads, rotary positions and `mask`. |
+| `struct Block { ... }` | A pre-norm transformer block: RMSNorm, attention, RMSNorm, SwiGLU, with residuals. |
+| `fn block_new(r: &mut Rng, d: i64, hidden: i64) -> Block` | A block of width `d` with a SwiGLU hidden size `hidden`. |
+| `fn block(b: &Block, x: &tensor<f32, [?, ?]>, heads: i64, r: &Rope, mask: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | `x + attn(norm(x))`, then `h + ffn(norm(h))`. |
+| `fn conv_out(n: i64, k: i64, stride: i64, pad: i64) -> i64` | Output size of a convolution or pooling window along one axis. |
+| `fn conv1d(x: &tensor<f32, [?, ?, ?]>, w: &tensor<f32, [?, ?]>, b: &tensor<f32, [?]>, k: i64, stride: i64, pad: i64) -> tensor<f32, [?, ?, ?]>` | 1-D convolution of `x` `[n, l, c]` with `w` `[k * c, c_out]` and bias `b`. |
+| `fn conv2d(x: &tensor<f32, [?, ?, ?, ?]>, w: &tensor<f32, [?, ?]>, b: &tensor<f32, [?]>, k: i64, stride: i64, pad: i64) -> tensor<f32, [?, ?, ?, ?]>` | 2-D convolution of `x` `[n, h, w, c]` with `w` `[k * k * c, c_out]` and bias `b`. |
+| `fn conv3d(x: &tensor<f32, [?, ?, ?, ?, ?]>, w: &tensor<f32, [?, ?]>, b: &tensor<f32, [?]>, k: i64, stride: i64, pad: i64) -> tensor<f32, [?, ?, ?, ?, ?]>` | 3-D convolution of `x` `[n, d, h, w, c]` with `w` `[k * k * k * c, c_out]` and bias `b`. |
+| `fn causal_conv1d(x: &tensor<f32, [?, ?]>, w: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | Causal depthwise convolution over time of one sequence `x` `[t, c]` with per-channel kernels `w` `[k, c]`: output `t` sees inputs `t - k + 1 ..= t` (as in Mamba). |
+| `fn avg_pool2d(x: &tensor<f32, [?, ?, ?, ?]>, k: i64) -> tensor<f32, [?, ?, ?, ?]>` | Average pooling of `x` `[n, h, w, c]` over `k` x `k` windows with stride `k`. |
+| `fn max_pool2d(x: &tensor<f32, [?, ?, ?, ?]>, k: i64) -> tensor<f32, [?, ?, ?, ?]>` | Max pooling of `x` `[n, h, w, c]` over `k` x `k` windows with stride `k` (the gradient goes to the first maximum of each window). |
+| `fn global_avg_pool(x: &tensor<f32, [?, ?, ?, ?]>) -> tensor<f32, [?, ?]>` | Mean over the spatial axes of `x` `[n, h, w, c]`: `[n, c]`. |
+
+## std/moe
+
+Sparse mixture of experts: a softmax router, top-k routing, SwiGLU experts and the load-balancing loss.
+
+| Declaration | Description |
+|---|---|
+| `struct Moe { ... }` | A router `[d, experts]` and SwiGLU experts: `w1[e]`, `w3[e]` `[d, hidden]`, `w2[e]` `[hidden, d]`. |
+| `fn moe_new(r: &mut Rng, d: i64, hidden: i64, experts: i64) -> Moe` | A layer of width `d` with `experts` experts of hidden size `hidden`. |
+| `fn moe_probs(m: &Moe, x: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | Router probabilities `[t, experts]` of tokens `x` `[t, d]`. |
+| `fn moe_route(p: &tensor<f32, [?, ?]>, k: i64) -> tensor<f32, [?, ?]>` | The top-`k` experts of every token as a 0/1 matrix `[t, experts]` (ties go to the lower index). |
+| `fn moe_tokens(sel: &tensor<f32, [?, ?]>, e: i64) -> tensor<i64, [?]>` | Indices of the tokens routed to expert `e` (`sel` from `moe_route`). |
+| `fn moe(m: &Moe, x: &tensor<f32, [?, ?]>, k: i64) -> tensor<f32, [?, ?]>` | The layer's output `[t, d]` for tokens `x` `[t, d]`, `k` experts per token. |
+| `fn moe_balance_loss(m: &Moe, x: &tensor<f32, [?, ?]>, k: i64) -> f32` | Switch-Transformer balance loss `experts * sum_e f_e * P_e`: `f_e` the share of routed slots that went to expert `e` (a constant), `P_e` its mean router probability. It is 1 when the load is even; add it to the loss with a small weight (e.g. 0.01). |
+| `fn moe_load(m: &Moe, x: &tensor<f32, [?, ?]>, k: i64) -> tensor<f32, [?]>` | Tokens per expert (`[experts]`), for monitoring the load. |
+
+## std/ssm
+
+Selective state-space models: the selective scan and the Mamba block.
+
+| Declaration | Description |
+|---|---|
+| `fn softplus(x: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | Softplus `log(1 + exp(x))`, written to stay finite for large `\|x\|`. |
+| `fn selective_scan(u: &tensor<f32, [?, ?]>, dt: &tensor<f32, [?, ?]>, a: &tensor<f32, [?, ?]>, b: &tensor<f32, [?, ?]>, c: &tensor<f32, [?, ?]>, d: &tensor<f32, [?]>) -> tensor<f32, [?, ?]>` | The selective scan: inputs `u` and steps `dt` `[t, e]`, state matrix `a` `[e, n]` (negative entries), input / output projections `b`, `c` `[t, n]`, skip `d` `[e]`. Returns `y` `[t, e]`. |
+| `struct Mamba { ... }` | Parameters of a Mamba block of width `d` with inner width `e` and state size `n`. |
+| `fn mamba_new(r: &mut Rng, d: i64, e: i64, n: i64, k: i64) -> Mamba` | A block with a causal convolution of width `k`. `A` starts at `-(1, 2, ..., n)` per channel (S4D-real) and the step sizes around 0.01..0.1. |
+| `fn mamba(m: &Mamba, x: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | The block's output `[t, d]` for one sequence `x` `[t, d]` (no residual: add `x`). |
+
+## std/diffusion
+
+Denoising diffusion: linear and cosine schedules, forward noising, timestep embeddings, the noise-prediction loss, DDPM and DDIM sampling steps.
+
+| Declaration | Description |
+|---|---|
+| `struct Diffusion { ... }` | A noise schedule: `beta[t]` and the cumulative `alpha_bar[t] = prod (1 - beta)`. |
+| `fn diffusion_from_alpha_bar(ab: &tensor<f64, [?]>) -> Diffusion` | A schedule from target cumulative products `ab[t]`: betas `1 - ab[t] / ab[t - 1]` capped at 0.999, and `alpha_bar` rebuilt from the capped betas. |
+| `fn diffusion_linear(steps: i64, beta_start: f64, beta_end: f64) -> Diffusion` | Linear betas from `beta_start` to `beta_end` (DDPM uses 1e-4 .. 0.02 over 1000 steps). |
+| `fn diffusion_cosine(steps: i64) -> Diffusion` | The cosine schedule `alpha_bar(t) = cos^2(((t / T) + s) / (1 + s) * pi / 2)`, s = 0.008. |
+| `fn q_sample(s: &Diffusion, x0: &tensor<f32, [?, ?]>, noise: &tensor<f32, [?, ?]>, t: &tensor<i64, [?]>) -> tensor<f32, [?, ?]>` | Noised data `sqrt(ab_t) * x0 + sqrt(1 - ab_t) * noise` with a step `t[i]` per row. |
+| `fn timestep_embedding(t: &tensor<i64, [?]>, dim: i64) -> tensor<f32, [?, ?]>` | Sinusoidal embeddings `[n, dim]` of steps `t` `[n]`: `sin(t * f_j)` then `cos(t * f_j)` with frequencies `f_j = 10000^(-j / (dim / 2))`. |
+| `fn diffusion_loss(pred: &tensor<f32, [?, ?]>, noise: &tensor<f32, [?, ?]>) -> f32` | Mean squared error between the predicted and the true noise. |
+| `fn ddpm_step(s: &Diffusion, xt: &tensor<f32, [?, ?]>, eps: &tensor<f32, [?, ?]>, t: i64, z: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | One DDPM ancestral step from `xt` (step `t`) given the predicted noise `eps`; `z` is fresh standard normal noise (unused at `t = 0`). |
+| `fn ddim_step(s: &Diffusion, xt: &tensor<f32, [?, ?]>, eps: &tensor<f32, [?, ?]>, t: i64, t_prev: i64) -> tensor<f32, [?, ?]>` | One deterministic DDIM step from step `t` to step `t_prev` (`-1`: the clean data). |
+| `fn gaussian(r: &mut Rng, rows: i64, cols: i64) -> tensor<f32, [?, ?]>` | Standard normal noise `[rows, cols]`. |
+
+## std/gnn
+
+Graph neural networks over edge lists: GCN, mean aggregation (GraphSAGE) and graph attention (GAT).
+
+| Declaration | Description |
+|---|---|
+| `struct Graph { ... }` | Edges, node count, and the per-edge GCN weights and per-node degrees (self-loops included). |
+| `fn graph_undirected(a: &tensor<i64, [?]>, b: &tensor<i64, [?]>, n: i64) -> Graph` | A graph from undirected edges `a[i] - b[i]`: both directions plus one self-loop per node, with the symmetric GCN weight `1 / sqrt(deg(u) * deg(v))` on every edge. |
+| `fn gcn_propagate(g: &Graph, h: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | GCN propagation (Kipf & Welling, 2017): `D^-1/2 (A + I) D^-1/2 h`. |
+| `fn gcn_layer(g: &Graph, h: &tensor<f32, [?, ?]>, w: &tensor<f32, [?, ?]>, b: &tensor<f32, [?]>) -> tensor<f32, [?, ?]>` | A GCN layer: `propagate(h @ w) + b`. |
+| `fn mean_neighbors(g: &Graph, h: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | The mean of each node's neighbors and itself (GraphSAGE's mean aggregator). |
+| `fn max_of(x: &tensor<f32, [?]>) -> f32` | The largest element of `x`. |
+| `fn gat_layer(g: &Graph, h: &tensor<f32, [?, ?]>, w: &tensor<f32, [?, ?]>, a_src: &tensor<f32, [?]>, a_dst: &tensor<f32, [?]>) -> tensor<f32, [?, ?]>` | A single-head graph attention layer (Veličković et al., 2018): edge scores `leaky_relu(a_src . Wh_u + a_dst . Wh_v)` are normalized with a softmax over each node's incoming edges, and the node takes the weighted sum of its neighbors' `Wh`. |

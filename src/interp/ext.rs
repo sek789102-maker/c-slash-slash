@@ -168,7 +168,7 @@ impl<'p> Interp<'p> {
                 let v = self.eval(&args[0])?;
                 self.zeros_of(args[0].ty(), &v)
             }
-            "clone" => {
+            "clone" | "detach" => {
                 let v = self.eval(&args[0])?;
                 self.clone_of(args[0].ty(), &v)
             }

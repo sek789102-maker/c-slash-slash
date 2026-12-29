@@ -1,0 +1,81 @@
+// std/gnn.c2 — graph neural networks over edge lists.
+//
+// A graph is a list of directed edges `src[i] -> dst[i]` over `n` nodes. Messages are
+// gathered from source nodes with `take` and summed at their destinations with
+// `scatter_add`, so time and memory grow with the number of edges, not `n * n`. Node
+// features are rows `[n, features]`.
+
+/// Edges, node count, and the per-edge GCN weights and per-node degrees (self-loops
+/// included).
+struct Graph {
+    src: tensor<i64, [?]>,
+    dst: tensor<i64, [?]>,
+    n: i64,
+    norm: tensor<f32, [?]>,
+    deg: tensor<f32, [?]>,
+}
+
+/// A graph from undirected edges `a[i] - b[i]`: both directions plus one self-loop per
+/// node, with the symmetric GCN weight `1 / sqrt(deg(u) * deg(v))` on every edge.
+fn graph_undirected(a: &tensor<i64, [?]>, b: &tensor<i64, [?]>, n: i64) -> Graph {
+    let m = shape(a, 0);
+    let total = 2 * m + n;
+    var src: tensor<i64, [?]> = zeros(total);
+    var dst: tensor<i64, [?]> = zeros(total);
+    var deg: tensor<f32, [?]> = full(1.0, n);
+    for i in 0..m {
+        src[2 * i] = a[i];
+        dst[2 * i] = b[i];
+        src[2 * i + 1] = b[i];
+        dst[2 * i + 1] = a[i];
+        deg[a[i]] += 1.0;
+        deg[b[i]] += 1.0;
+    }
+    for v in 0..n {
+        src[2 * m + v] = v;
+        dst[2 * m + v] = v;
+    }
+    var norm: tensor<f32, [?]> = zeros(total);
+    for e in 0..total {
+        norm[e] = 1.0 / sqrt(deg[src[e]] * deg[dst[e]]);
+    }
+    return Graph { src: src, dst: dst, n: n, norm: norm, deg: deg };
+}
+
+/// GCN propagation (Kipf & Welling, 2017): `D^-1/2 (A + I) D^-1/2 h`.
+fn gcn_propagate(g: &Graph, h: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    let w = reshape(clone(g.norm), shape(g.src, 0), 1);
+    return scatter_add(take(h, g.src) * w, g.dst, g.n);
+}
+
+/// A GCN layer: `propagate(h @ w) + b`.
+fn gcn_layer(g: &Graph, h: &tensor<f32, [?, ?]>, w: &tensor<f32, [?, ?]>, b: &tensor<f32, [?]>) -> tensor<f32, [?, ?]> {
+    return gcn_propagate(g, h @ w) + b;
+}
+
+/// The mean of each node's neighbors and itself (GraphSAGE's mean aggregator).
+fn mean_neighbors(g: &Graph, h: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    return scatter_add(take(h, g.src), g.dst, g.n) / reshape(clone(g.deg), g.n, 1);
+}
+
+/// The largest element of `x`.
+fn max_of(x: &tensor<f32, [?]>) -> f32 {
+    var m = x[0];
+    for i in 1..shape(x, 0) {
+        m = max(m, x[i]);
+    }
+    return m;
+}
+
+/// A single-head graph attention layer (Veličković et al., 2018): edge scores
+/// `leaky_relu(a_src . Wh_u + a_dst . Wh_v)` are normalized with a softmax over each
+/// node's incoming edges, and the node takes the weighted sum of its neighbors' `Wh`.
+fn gat_layer(g: &Graph, h: &tensor<f32, [?, ?]>, w: &tensor<f32, [?, ?]>, a_src: &tensor<f32, [?]>, a_dst: &tensor<f32, [?]>) -> tensor<f32, [?, ?]> {
+    let wh = h @ w;
+    let e = take(einsum("no,o->n", wh, a_src), g.src) + take(einsum("no,o->n", wh, a_dst), g.dst);
+    let score = relu(e) - 0.2 * relu(-e);
+    // Shift by the (constant) largest score so exp stays finite.
+    let ex = exp(score - max_of(detach(score)));
+    let alpha = ex / take(scatter_add(ex, g.dst, g.n), g.dst);
+    return scatter_add(take(wh, g.src) * reshape(alpha, shape(g.src, 0), 1), g.dst, g.n);
+}

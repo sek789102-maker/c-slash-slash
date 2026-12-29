@@ -30,6 +30,7 @@ pub fn builtin_names() -> impl Iterator<Item = &'static str> {
         .chain(GPU_IDS.iter().copied())
         .chain(super::tensor::TENSOR_BUILTINS.iter().copied())
         .chain(super::ext::EXT_BUILTINS.iter().copied())
+        .chain(super::model::MODEL_BUILTINS.iter().copied())
         .chain(super::ad::AD_BUILTINS.iter().copied())
 }
 
@@ -43,6 +44,7 @@ pub fn is_reserved(name: &str) -> bool {
         || GPU_IDS.contains(&name)
         || super::tensor::TENSOR_BUILTINS.contains(&name)
         || super::ext::EXT_BUILTINS.contains(&name)
+        || super::model::MODEL_BUILTINS.contains(&name)
         || super::ad::AD_BUILTINS.contains(&name)
 }
 
@@ -67,6 +69,9 @@ impl Sema {
             return Ok(t);
         }
         if let Some(t) = self.ext_builtin(name, args, expected, span)? {
+            return Ok(t);
+        }
+        if let Some(t) = self.model_builtin(name, args, span)? {
             return Ok(t);
         }
         if GPU_IDS.contains(&name) {

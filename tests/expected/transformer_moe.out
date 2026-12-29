@@ -1,0 +1,1 @@
+moe transformer: 4400 parameters, 4 experts, top-2; copy accuracy 100.0 %; busiest expert under 50 % of slots: true

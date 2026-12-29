@@ -36,6 +36,9 @@ impl<'p> Interp<'p> {
         if let Some(v) = self.ext_builtin(name, args, e)? {
             return Ok(v);
         }
+        if let Some(v) = self.model_builtin(name, args, e)? {
+            return Ok(v);
+        }
         let t = e.ty();
         let k = || self.kctx.ok_or_else(|| Stop::Error("only available inside kernels".into(), None));
         Ok(match name {

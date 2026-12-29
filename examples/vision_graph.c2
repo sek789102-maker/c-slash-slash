@@ -1,0 +1,228 @@
+// Convolutional and graph networks, trained from scratch with `grad` and AdamW:
+//  1. a 2-D CNN (conv, max-pool, conv, global average pool) telling horizontal,
+//     vertical and diagonal bars apart in noisy 8 x 8 images;
+//  2. a 3-D CNN telling which axis a plane in a noisy 4 x 4 x 4 volume is normal to;
+//  3. semi-supervised node classification on a two-community graph: GCN and GAT layers
+//     (std/gnn.c2) see the labels of 3 nodes per community and classify the other 24.
+// Convolutions lower to `unfold` + matmul, graphs to `take` + `scatter_add`; all of them
+// are differentiated by the compiler.
+
+import "std/layers.c2";
+import "std/gnn.c2";
+import "std/align.c2";
+import "std/optim.c2";
+
+/// Percentage of rows of `logits` whose argmax is the label.
+fn accuracy(logits: &tensor<f32, [?, ?]>, labels: &tensor<i64, [?]>) -> f32 {
+    var right: f32 = 0.0;
+    for i in 0..shape(logits, 0) {
+        var best: i64 = 0;
+        for j in 1..shape(logits, 1) {
+            if logits[i, j] > logits[i, best] {
+                best = j;
+            }
+        }
+        if best == labels[i] {
+            right += 1.0;
+        }
+    }
+    return round(right * 1000.0 / shape(logits, 0) as f32) / 10.0;
+}
+
+// ---- 1. 2-D CNN ----
+
+struct Cnn {
+    w1: tensor<f32, [?, ?]>,
+    b1: tensor<f32, [?]>,
+    w2: tensor<f32, [?, ?]>,
+    b2: tensor<f32, [?]>,
+    w3: tensor<f32, [?, ?]>,
+    b3: tensor<f32, [?]>,
+}
+
+fn cnn(m: &Cnn, x: &tensor<f32, [?, ?, ?, ?]>) -> tensor<f32, [?, ?]> {
+    let h1 = max_pool2d(relu(conv2d(x, m.w1, m.b1, 3, 1, 1)), 2);
+    let h2 = relu(conv2d(h1, m.w2, m.b2, 3, 1, 1));
+    return linear(global_avg_pool(h2), m.w3, m.b3);
+}
+
+fn cnn_loss(m: &Cnn, x: &tensor<f32, [?, ?, ?, ?]>, y: &tensor<i64, [?]>) -> f32 {
+    return softmax_cross_entropy(cnn(m, x), y);
+}
+
+struct Images {
+    x: tensor<f32, [?, ?, ?, ?]>,
+    y: tensor<i64, [?]>,
+}
+
+/// `n` noisy 8 x 8 images, one bar each: label 0 horizontal, 1 vertical, 2 diagonal.
+fn bars(r: &mut Rng, n: i64) -> Images {
+    var x: tensor<f32, [?, ?, ?, ?]> = reshape(randn(r, n * 64, 1, 0.3), n, 8, 8, 1);
+    var y: tensor<i64, [?]> = zeros(n);
+    for i in 0..n {
+        let kind = i % 3;
+        let at = rng_range(r, 1, 7);
+        y[i] = kind;
+        for j in 0..8 {
+            if kind == 0 {
+                x[i, at, j, 0] += 1.0;
+            } else if kind == 1 {
+                x[i, j, at, 0] += 1.0;
+            } else {
+                x[i, j, j, 0] += 1.0;
+            }
+        }
+    }
+    return Images { x: x, y: y };
+}
+
+// ---- 2. 3-D CNN ----
+
+struct Cnn3 {
+    w: tensor<f32, [?, ?]>,
+    b: tensor<f32, [?]>,
+    wo: tensor<f32, [?, ?]>,
+    bo: tensor<f32, [?]>,
+}
+
+fn cnn3(m: &Cnn3, x: &tensor<f32, [?, ?, ?, ?, ?]>) -> tensor<f32, [?, ?]> {
+    let h = relu(conv3d(x, m.w, m.b, 2, 1, 0));
+    return linear(einsum("ndhwc->nc", h) / 27.0, m.wo, m.bo);
+}
+
+fn cnn3_loss(m: &Cnn3, x: &tensor<f32, [?, ?, ?, ?, ?]>, y: &tensor<i64, [?]>) -> f32 {
+    return softmax_cross_entropy(cnn3(m, x), y);
+}
+
+struct Volumes {
+    x: tensor<f32, [?, ?, ?, ?, ?]>,
+    y: tensor<i64, [?]>,
+}
+
+/// `n` noisy 4 x 4 x 4 volumes holding one plane normal to axis `label`.
+fn planes(r: &mut Rng, n: i64) -> Volumes {
+    var x: tensor<f32, [?, ?, ?, ?, ?]> = reshape(randn(r, n * 64, 1, 0.3), n, 4, 4, 4, 1);
+    var y: tensor<i64, [?]> = zeros(n);
+    for i in 0..n {
+        let axis = i % 3;
+        let at = rng_range(r, 0, 4);
+        y[i] = axis;
+        for p in 0..4 {
+            for q in 0..4 {
+                if axis == 0 {
+                    x[i, at, p, q, 0] += 1.0;
+                } else if axis == 1 {
+                    x[i, p, at, q, 0] += 1.0;
+                } else {
+                    x[i, p, q, at, 0] += 1.0;
+                }
+            }
+        }
+    }
+    return Volumes { x: x, y: y };
+}
+
+// ---- 3. graph networks ----
+
+struct Gcn {
+    w1: tensor<f32, [?, ?]>,
+    b1: tensor<f32, [?]>,
+    w2: tensor<f32, [?, ?]>,
+    b2: tensor<f32, [?]>,
+}
+
+struct Gat {
+    w1: tensor<f32, [?, ?]>,
+    s1: tensor<f32, [?]>,
+    d1: tensor<f32, [?]>,
+    w2: tensor<f32, [?, ?]>,
+    s2: tensor<f32, [?]>,
+    d2: tensor<f32, [?]>,
+}
+
+fn gcn(m: &Gcn, g: &Graph, x: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    return gcn_layer(g, relu(gcn_layer(g, x, m.w1, m.b1)), m.w2, m.b2);
+}
+
+fn gat(m: &Gat, g: &Graph, x: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    let h = gat_layer(g, x, m.w1, m.s1, m.d1);
+    return gat_layer(g, relu(h) - 0.1 * relu(-h), m.w2, m.s2, m.d2);
+}
+
+fn gcn_loss(m: &Gcn, g: &Graph, x: &tensor<f32, [?, ?]>, seen: &tensor<i64, [?]>, y: &tensor<i64, [?]>) -> f32 {
+    return softmax_cross_entropy(take(gcn(m, g, x), seen), take(y, seen));
+}
+
+fn gat_loss(m: &Gat, g: &Graph, x: &tensor<f32, [?, ?]>, seen: &tensor<i64, [?]>, y: &tensor<i64, [?]>) -> f32 {
+    return softmax_cross_entropy(take(gat(m, g, x), seen), take(y, seen));
+}
+
+var r = rng_new(7);
+
+let train = bars(r, 96);
+let test = bars(r, 96);
+var m = Cnn { w1: randn(r, 9, 8, 0.4), b1: zeros(8), w2: randn(r, 72, 8, 0.15), b2: zeros(8), w3: randn(r, 8, 3, 0.3), b3: zeros(3) };
+var opt = adamw(numel(m), 0.02, 0.0);
+for step in 0..150 {
+    var p = flatten(m);
+    adamw_step(opt, p, flatten(grad(cnn_loss, m, train.x, train.y)));
+    unflatten(m, p);
+}
+print("2-D CNN:", numel(m), "parameters; bar orientation, held-out accuracy", accuracy(cnn(m, test.x), test.y), "% (chance 33.3 %)");
+
+let vols = planes(r, 60);
+let vols_test = planes(r, 60);
+var m3 = Cnn3 { w: randn(r, 8, 6, 0.4), b: zeros(6), wo: randn(r, 6, 3, 0.4), bo: zeros(3) };
+var opt3 = adamw(numel(m3), 0.03, 0.0);
+for step in 0..150 {
+    var p = flatten(m3);
+    adamw_step(opt3, p, flatten(grad(cnn3_loss, m3, vols.x, vols.y)));
+    unflatten(m3, p);
+}
+print("3-D CNN:", numel(m3), "parameters; plane axis, held-out accuracy", accuracy(cnn3(m3, vols_test.x), vols_test.y), "%");
+
+// Two communities of 15 nodes: dense inside, sparse across.
+let n = 30;
+var ea: tensor<i64, [?]> = zeros(n * n);
+var eb: tensor<i64, [?]> = zeros(n * n);
+var edges: i64 = 0;
+var labels: tensor<i64, [?]> = zeros(n);
+for i in 0..n {
+    labels[i] = i / 15;
+    for j in i + 1..n {
+        var pr: f64 = 0.03;
+        if i / 15 == j / 15 {
+            pr = 0.35;
+        }
+        if rng_f64(r) < pr {
+            ea[edges] = i;
+            eb[edges] = j;
+            edges += 1;
+        }
+    }
+}
+let g = graph_undirected(clone(ea[0..edges]), clone(eb[0..edges]), n);
+var feats: tensor<f32, [?, ?]> = zeros(n, n);  // no node features: each node is only its identity
+for i in 0..n {
+    feats[i, i] = 1.0;
+}
+let seen: tensor<i64, [6]> = [0, 1, 2, 15, 16, 17];
+var rest: tensor<i64, [?]> = zeros(n - 6);
+for i in 0..n - 6 {
+    rest[i] = 3 + i + 3 * (i / 12);
+}
+var gm = Gcn { w1: randn(r, n, 16, 0.3), b1: zeros(16), w2: randn(r, 16, 2, 0.3), b2: zeros(2) };
+var ga = Gat { w1: randn(r, n, 16, 0.3), s1: reshape(randn(r, 16, 1, 0.3), 16), d1: reshape(randn(r, 16, 1, 0.3), 16), w2: randn(r, 16, 2, 0.3), s2: zeros(2), d2: zeros(2) };
+var og = adamw(numel(gm), 0.02, 0.0005);
+var oa = adamw(numel(ga), 0.02, 0.0005);
+for step in 0..100 {
+    var p = flatten(gm);
+    adamw_step(og, p, flatten(grad(gcn_loss, gm, g, feats, seen, labels)));
+    unflatten(gm, p);
+    var q = flatten(ga);
+    adamw_step(oa, q, flatten(grad(gat_loss, ga, g, feats, seen, labels)));
+    unflatten(ga, q);
+}
+print("graph:", n, "nodes,", edges, "edges; labels seen for 6 nodes");
+print("GCN accuracy on the other 24:", accuracy(take(gcn(gm, g, feats), rest), take(labels, rest)), "%");
+print("GAT accuracy on the other 24:", accuracy(take(gat(ga, g, feats), rest), take(labels, rest)), "%");

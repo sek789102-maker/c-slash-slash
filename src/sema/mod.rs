@@ -8,9 +8,11 @@
 
 mod ad;
 mod call;
+pub mod einsum;
 mod expr;
 mod ext;
 mod items;
+mod model;
 mod place;
 mod stmt;
 mod tensor;
@@ -21,6 +23,7 @@ mod tests;
 pub use ad::{ref_to, wrapper_name, wrapper_param, AD_BUILTINS};
 pub use call::{builtin_names, UNARY_MATH};
 pub use ext::{bits_type, owned, EXT_BUILTINS};
+pub use model::MODEL_BUILTINS;
 
 use crate::ast::{DimExpr, LoopMode, Program, TypeExpr};
 use crate::diagnostics::{err, Result};

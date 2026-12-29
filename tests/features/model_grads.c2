@@ -1,0 +1,91 @@
+// Derivatives of einsum, take, scatter_add, unfold and fold: gradcheck in f64, gradients
+// against numpy, Hessian-vector products and JVPs against differences.
+// expect: true true true
+// expect: true true
+// expect: true true
+// expect: 0.1283783230413864 2.147197523494702 0.1426752911342687
+// expect: true true true true
+// expect: true
+// expect: true
+// expect: true
+fn mm(a: tensor<f64, [?, ?]>, b: tensor<f64, [?, ?]>) -> f64 {
+    let c = einsum("ij,jk->ik", a, b);
+    return sum(c * c);
+}
+fn mm_b(b: tensor<f64, [?, ?]>, a: tensor<f64, [?, ?]>) -> f64 {
+    return sum(sin(einsum("ij,jk->ik", a, b)));
+}
+fn bmm(x: tensor<f64, [?, ?, ?]>, y: tensor<f64, [?, ?, ?]>) -> f64 {
+    let z = einsum("bij,bjk->kib", x, y);
+    return sum(z * z * z);
+}
+fn colsum(x: tensor<f64, [?, ?]>) -> f64 {
+    let s = einsum("ij->j", x);
+    return sum(s * s) + sum(einsum("ij,ij->i", x, x));
+}
+fn chain(b: tensor<f64, [?, ?]>, a: tensor<f64, [?, ?]>) -> f64 {
+    return sum(tanh(einsum("ij,jk,kl->il", a, b, transpose(b))));
+}
+fn gather(t: tensor<f64, [?, ?]>, ids: tensor<i64, [?]>) -> f64 {
+    let r = take(t, ids);
+    return sum(r * r * r);
+}
+fn scatter(x: tensor<f64, [?, ?]>, ids: tensor<i64, [?]>) -> f64 {
+    let s = scatter_add(x * x, ids, 5);
+    return sum(sin(s));
+}
+fn conv(img: tensor<f64, [?, ?, ?, ?]>, w: tensor<f64, [?, ?]>) -> f64 {
+    return sum(tanh(unfold(img, 2, 1, 1) @ w));
+}
+fn conv_w(w: tensor<f64, [?, ?]>, img: tensor<f64, [?, ?, ?, ?]>) -> f64 {
+    return sum(tanh(unfold(img, 3, 2, 1) @ w));
+}
+fn conv3(v: tensor<f64, [?, ?, ?, ?, ?]>) -> f64 {
+    let c = unfold(v, 2, 1, 0);
+    return sum(c * c * c);
+}
+fn folded(c: tensor<f64, [?, ?]>, like: tensor<f64, [?, ?, ?, ?]>) -> f64 {
+    let f = fold(c, like, 2, 1, 1);
+    return sum(f * f * f);
+}
+
+fn fill2(r: i64, c: i64, s: f64) -> tensor<f64, [?, ?]> {
+    var t: tensor<f64, [?, ?]> = zeros(r, c);
+    for i in 0..r { for j in 0..c { t[i, j] = sin((i * c + j) as f64 * s + 0.3) * 0.7; } }
+    return t;
+}
+let a = fill2(3, 4, 0.9);
+let b = fill2(4, 2, 1.7);
+var x: tensor<f64, [?, ?, ?]> = zeros(2, 3, 4);
+var y: tensor<f64, [?, ?, ?]> = zeros(2, 4, 5);
+for i in 0..2 { for j in 0..3 { for k in 0..4 { x[i, j, k] = cos((i * 12 + j * 4 + k) as f64 * 0.37) * 0.5; } } }
+for i in 0..2 { for j in 0..4 { for k in 0..5 { y[i, j, k] = sin((i * 20 + j * 5 + k) as f64 * 0.53) * 0.5; } } }
+let ids: tensor<i64, [4]> = [2, 0, 2, 1];
+let sids: tensor<i64, [3]> = [4, 1, 4];
+var img: tensor<f64, [?, ?, ?, ?]> = zeros(2, 3, 3, 2);
+for n in 0..2 { for i in 0..3 { for j in 0..3 { for ch in 0..2 { img[n, i, j, ch] = sin((n * 18 + i * 6 + j * 2 + ch) as f64 * 0.41) * 0.8; } } } }
+let w = fill2(8, 3, 0.77);
+let w3 = fill2(18, 2, 0.31);
+var vol: tensor<f64, [?, ?, ?, ?, ?]> = zeros(1, 3, 3, 3, 2);
+for i in 0..3 { for j in 0..3 { for k in 0..3 { for ch in 0..2 { vol[0, i, j, k, ch] = cos((i * 18 + j * 6 + k * 2 + ch) as f64 * 0.29); } } } }
+let cols = fill2(32, 8, 0.13);
+print(gradcheck(mm, a, b) < 0.0001, gradcheck(mm_b, b, a) < 0.0001, gradcheck(bmm, x, y) < 0.0001);
+print(gradcheck(colsum, a) < 0.0001, gradcheck(chain, b, a) < 0.0001);
+print(gradcheck(gather, a, ids) < 0.0001, gradcheck(scatter, a, sids) < 0.0001);
+let gg = grad(gather, a, ids);
+print(gg[0, 0], gg[2, 1], gg[1, 3]);
+print(gradcheck(conv, img, w) < 0.0001, gradcheck(conv_w, w3, img) < 0.0001, gradcheck(conv3, vol) < 0.0001, gradcheck(folded, cols, img) < 0.0001);
+// Second derivatives: Hessian-vector products against differences of gradients.
+let v = fill2(3, 4, 2.3);
+let h = hvp(mm, a, v, b);
+let e = 0.00001;
+let fd = (grad(mm, a + v * e, b) - grad(mm, a - v * e, b)) / (2.0 * e);
+print(sum((h - fd) * (h - fd)) < 0.000000000001);
+let vi = fill2(32, 8, 0.6);
+let hf = hvp(folded, cols, vi, img);
+let fdf = (grad(folded, cols + vi * e, img) - grad(folded, cols - vi * e, img)) / (2.0 * e);
+print(sum((hf - fdf) * (hf - fdf)) < 0.000000000001);
+let j = jvp(bmm, x, x * 0.5, y);
+let up = bmm(x + x * (0.5 * e), clone(y));
+let down = bmm(x - x * (0.5 * e), clone(y));
+print(abs(j - (up - down) / (2.0 * e)) < 0.0001);

@@ -6,7 +6,7 @@ use super::Ctx;
 use crate::ast::Expr;
 use crate::diagnostics::{err, Result};
 
-const ZERO: &[&str] = &["step", "sign", "round", "floor", "ceil", "zeros_like", "zeros", "shape", "numel"];
+const ZERO: &[&str] = &["step", "sign", "round", "floor", "ceil", "zeros_like", "zeros", "shape", "numel", "detach"];
 
 impl Ctx<'_> {
     pub(super) fn tan_call(&mut self, w: &mut Fw, e: &Expr, name: &str, args: &[Expr], ind: usize) -> Result<Option<String>> {
@@ -105,6 +105,7 @@ impl Ctx<'_> {
                 Some(self.bind(et, format!("full({t}, {})", rest.join(", ")), ind))
             }
             "layernorm" => self.tan_layernorm(w, args, ind)?,
+            n if crate::sema::MODEL_BUILTINS.contains(&n) => self.tan_model(w, n, args, ind)?,
             _ => {
                 for a in args {
                     if self.tan(w, a, ind)?.is_some() {

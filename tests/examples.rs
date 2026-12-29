@@ -69,6 +69,28 @@ fn finetune_lora_distill_dpo_grpo() {
 }
 
 #[test]
+fn transformer_lm_rope_attention_rmsnorm_swiglu() {
+    check("transformer_lm", &[]);
+    check("transformer_lm", &["--cxx", "g++"]);
+}
+
+#[test]
+fn transformer_moe_routing() {
+    check("transformer_moe", &[]);
+}
+
+#[test]
+fn vision_graph_cnn_conv3d_gcn_gat() {
+    check("vision_graph", &[]);
+}
+
+#[test]
+fn mamba_diffusion_ssm_ddim() {
+    check("mamba_diffusion", &[]);
+    check("mamba_diffusion", &["--cxx", "g++"]);
+}
+
+#[test]
 fn gpu_saxpy_emulated() {
     check("gpu_saxpy", &[]);
     check("gpu_saxpy", &["--debug"]);

@@ -14,6 +14,7 @@ use crate::types::{Dim, Kind, Storage, Type};
 pub const EXT_BUILTINS: &[&str] = &[
     "zeros_like",
     "clone",
+    "detach",
     "full_like",
     "reshape",
     "numel",
@@ -96,7 +97,7 @@ impl Sema {
         }
         let bytes_ty = Type::tensor(Type::U8, vec![Dim::Dyn], Storage::Heap);
         let t = match name {
-            "zeros_like" | "clone" => {
+            "zeros_like" | "clone" | "detach" => {
                 self.arity(name, args, 1, span)?;
                 owned(self.data_arg(&mut args[0], name)?)
             }

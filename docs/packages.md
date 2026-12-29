@@ -28,6 +28,9 @@ nn = { git = "https://github.com/someone/c2-nn", rev = "v0.2.0" }   # rev, tag o
 
 `c2c build` puts the executable in `target/<name>`.
 
+Strings are `"basic"` (escapes `\n \t \" \\`) or `'literal'` (no escapes): write Windows
+paths as `'C:\src\nn'` or with `/`.
+
 ## Imports
 
 | Import | Loads |

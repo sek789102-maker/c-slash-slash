@@ -50,3 +50,28 @@ fn nn_builtins() {
     fails("var q: tensor<i32, [4]>; let s = softmax(q);", "float tensor");
     passes(&format!("{d} let ok = save(\"w.bin\", x); let ok2 = load(\"w.bin\", x);"));
 }
+
+#[test]
+fn model_builtins() {
+    let mats = "let a: tensor<f32, [?, ?]> = zeros(2, 3); let b: tensor<f32, [3, 4]> = zeros(3, 4); ";
+    passes(&format!("{mats} let c: tensor<f32, [?, 4]> = einsum(\"ij,jk->ik\", a, b); let s = einsum(\"ij\", a);"));
+    fails(&format!("{mats} let c = einsum(\"ij,jk->ik\", a);"), "names 2 operands but 1 were given");
+    fails(&format!("{mats} let c = einsum(\"ijk,jk->ik\", a, b);"), "operand 1 has rank 2");
+    fails(&format!("{mats} let c = einsum(\"ii->i\", a);"), "repeats within");
+    fails(&format!("{mats} let c = einsum(\"ij,jk->iz\", a, b);"), "`z` is not an axis");
+    fails(&format!("{mats} let c = einsum(\"ij,ij->ij\", b, b); let d = einsum(\"ij,jk->ik\", b, b);"), "axis `j` has size 4 and 3");
+    fails(&format!("{mats} let c = einsum(\"i...,jk->ik\", a, b);"), "`...` is not supported");
+    fails(&format!("{mats} let c = einsum(\"ij,ij->\", a, a);"), "at least one axis");
+    fails(&format!("{mats} let sp = \"ij\"; let c = einsum(sp, a);"), "string literal");
+    fails("let a: tensor<i32, [?, ?]> = zeros(2, 2); let c = einsum(\"ij->ji\", a);", "float tensors");
+    let ids = "let ids: tensor<i64, [2]> = [1, 0]; let f: tensor<f32, [2]> = [1, 0]; ";
+    passes(&format!("{mats}{ids} let r: tensor<f32, [2, ?]> = take(a, ids); let s: tensor<f32, [5, ?]> = scatter_add(r, ids, 5);"));
+    fails(&format!("{mats}{ids} let r = take(a, f);"), "1-D integer tensor");
+    fails(&format!("{mats}{ids} let s = scatter_add(b, ids, 5);"), "has 3 rows but 2 indices");
+    let img = "let x: tensor<f32, [?, ?, ?, ?]> = zeros(1, 4, 4, 2); ";
+    passes(&format!("{img} let c = unfold(x, 3, 1, 1); let y = fold(c, x, 3, 1, 1);"));
+    fails(&format!("{mats} let c = unfold(a, 2, 1, 0);"), "rank 3, 4 or 5");
+    fails(&format!("{img} let c = unfold(x, 0, 1, 0);"), "kernel size must be >= 1");
+    fails(&format!("{img} let c = unfold(x, 2, 1, -1);"), "padding must be >= 0");
+    fails(&format!("{img} let y = fold(x, x, 2, 1, 0);"), "2-D patch matrix");
+}

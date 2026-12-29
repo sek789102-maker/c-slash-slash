@@ -61,7 +61,8 @@ fn packages_with_path_and_git_dependencies() {
     let url = nn.display().to_string();
     std::fs::write(
         app.join("c2.toml"),
-        format!("[package]\nname = \"app\"\n[dependencies]\ngeom = {{ path = \"../geom\" }}\nnn = {{ git = \"{url}\", rev = \"v1\" }}\n"),
+        // A literal string: Windows paths hold backslashes.
+        format!("[package]\nname = \"app\"\n[dependencies]\ngeom = {{ path = \"../geom\" }}\nnn = {{ git = '{url}', rev = \"v1\" }}\n"),
     )
     .unwrap();
     std::fs::write(

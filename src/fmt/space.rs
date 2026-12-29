@@ -26,6 +26,10 @@ fn operand_end(t: &RawToken, role: Role) -> bool {
 
 pub fn between(a: &RawToken, ra: Role, b: &RawToken, rb: Role) -> bool {
     let (sa, sb) = (sym(a), sym(b));
+    // A whole-axis slice after a comma: `x[i, ..]`, `w[e, .., ..]`.
+    if sa == Some(Sym::Comma) && sb == Some(Sym::DotDot) {
+        return true;
+    }
     if matches!(sb, Some(Sym::Comma | Sym::Semi | Sym::RParen | Sym::RBracket | Sym::Dot | Sym::DotDot)) {
         return false;
     }

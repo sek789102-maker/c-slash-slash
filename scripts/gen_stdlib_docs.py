@@ -19,6 +19,11 @@ MODULES = [
     ("fp8", "8-bit floats (OCP E4M3 / E5M2): encoding, FP8 matrices with per-tensor scales, and FP8 training with a straight-through gradient."),
     ("lora", "LoRA adapters and QLoRA with 4-bit NF4 base weights."),
     ("align", "Language-model losses: cross-entropy from logits, distillation, DPO, GRPO."),
+    ("layers", "Model layers: linear, RMSNorm, SwiGLU, embeddings, RoPE, causal multi-head attention, a pre-norm transformer block, 1-/2-/3-D and causal convolution, pooling. See [models.md](models.md)."),
+    ("moe", "Sparse mixture of experts: a softmax router, top-k routing, SwiGLU experts and the load-balancing loss."),
+    ("ssm", "Selective state-space models: the selective scan and the Mamba block."),
+    ("diffusion", "Denoising diffusion: linear and cosine schedules, forward noising, timestep embeddings, the noise-prediction loss, DDPM and DDIM sampling steps."),
+    ("gnn", "Graph neural networks over edge lists: GCN, mean aggregation (GraphSAGE) and graph attention (GAT)."),
 ]
 HEADER = """# Standard library
 

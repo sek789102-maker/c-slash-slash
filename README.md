@@ -36,6 +36,11 @@ print("multiples of 7:", regs[0]);
   gradient clipping and accumulation; bf16, f16 (loss scaling) and FP8 (E4M3/E5M2)
   training; checkpoint save / bit-exact resume; LoRA and QLoRA (4-bit NF4);
   distillation, DPO and GRPO losses ([docs/training.md](docs/training.md)).
+- **Model building:** compile-time-checked `einsum`, gather / scatter, patch
+  (un)folding; layers for transformers (attention, RoPE, RMSNorm, SwiGLU, embeddings),
+  1-/2-/3-D convolution and pooling, mixture of experts, Mamba state-space blocks,
+  diffusion (DDPM / DDIM) and graph networks (GCN, GAT) — all differentiable
+  ([docs/models.md](docs/models.md)).
 - **Core language:** `fn` / `inline fn`, `struct`, `&T` / `&mut T`, `if/while/for`,
   `break/continue/return`, `import "file.c2";`, ownership with compile-time
   use-after-move errors (RAII, no GC), pointers, `*volatile` MMIO, `atomic<T>`,
@@ -109,6 +114,10 @@ hand-written loops. NumPy's BLAS is still faster than C//'s GEMM at this size.
 | `examples/ai_bench.c2` | hand-written parallel loops vs the built-in GEMM |
 | `examples/transformer_hw_control.c2` | MHSA + FFN (f32/f16) driving simulated hardware registers |
 | `examples/stdlib_tour.c2` | the standard library: math, PCG32 random, stats, register fields, timing |
+| `examples/transformer_lm.c2` | a transformer LM (RoPE, attention, RMSNorm, SwiGLU) trained from scratch |
+| `examples/transformer_moe.c2` | the same with a top-2 mixture of experts |
+| `examples/vision_graph.c2` | 2-D / 3-D CNNs, GCN and GAT node classification |
+| `examples/mamba_diffusion.c2` | a Mamba block with long memory; a diffusion model sampled with DDIM |
 
 ## Architecture
 
