@@ -28,15 +28,16 @@ for f in examples/*.c2; do
         "$OUT/$n.cpp" -o "$OUT/$n" 2> "$OUT/err"; then
         echo "BUILD FAIL $n"; head -20 "$OUT/err"; fail=1; continue
     fi
+    ok=1
     for r in $(seq 1 "$RUNS"); do
         for t in 1 3 8; do
             if ! (cd "$OUT" && C2_THREADS=$t "./$n" > "$OUT/log" 2>&1); then
                 echo "FAIL  $n (run $r, C2_THREADS=$t)"
                 sed -n '/ERROR\|WARNING: ThreadSanitizer\|runtime error/,$p' "$OUT/log" | grep -v "^  [A-Z].*: *[0-9a-f][0-9a-f]$" | head -80
-                fail=1; break 2
+                fail=1; ok=0; break 2
             fi
         done
     done
-    [ $fail = 0 ] && echo "PASS  $n ($KIND, $RUNS runs x threads 1/3/8)"
+    [ $ok = 1 ] && echo "PASS  $n ($KIND, $RUNS runs x threads 1/3/8)"
 done
 exit $fail

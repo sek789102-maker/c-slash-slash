@@ -8,11 +8,14 @@ use std::sync::{Mutex, OnceLock};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Type(u32);
 
-/// One tensor dimension: known at compile time or only at run time (`?`).
+/// One tensor dimension: known at compile time, only at run time (`?`), or named
+/// (`[B, D]`): known at run time, and the same size wherever one function's signature
+/// uses the name (sema/dims.rs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Dim {
     Fixed(u64),
     Dyn,
+    Named(u32),
 }
 
 /// How a tensor value is represented.
@@ -293,7 +296,7 @@ impl Type {
 pub fn static_len(dims: &[Dim]) -> Option<u64> {
     dims.iter().try_fold(1u64, |acc, d| match d {
         Dim::Fixed(n) => acc.checked_mul(*n),
-        Dim::Dyn => None,
+        _ => None,
     })
 }
 
@@ -316,13 +319,7 @@ impl fmt::Display for Type {
             Kind::Bool => "bool",
             Kind::Str => "str",
             Kind::Tensor { elem, dims, storage } => {
-                let dims: Vec<String> = dims
-                    .iter()
-                    .map(|d| match d {
-                        Dim::Fixed(n) => n.to_string(),
-                        Dim::Dyn => "?".into(),
-                    })
-                    .collect();
+                let dims: Vec<String> = dims.iter().map(Dim::to_string).collect();
                 let what = if storage == Storage::View { "view" } else { "tensor" };
                 return write!(f, "{what}<{elem}, [{}]>", dims.join(", "));
             }

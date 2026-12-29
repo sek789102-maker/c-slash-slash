@@ -56,7 +56,8 @@ print("multiples of 7:", regs[0]);
   `break/continue/return`, `import "file.c2";`, ownership with compile-time
   use-after-move errors (RAII, no GC), pointers, `*volatile` MMIO, `atomic<T>`,
   `extern "C"` FFI, file I/O, `f16` / `bf16` / `int8`.
-- **Tensors:** static or dynamic shapes `tensor<f32, [?, 64]>`, zero-copy views
+- **Tensors:** static, dynamic or named shapes (`tensor<f32, [?, 64]>`,
+  `tensor<f32, [B, D]>`; names are unified across calls at compile time), zero-copy views
   `x[0..k, :]`, `transpose`, `@` matmul, broadcasting, `softmax`, `layernorm`, `gelu`,
   `relu`, `sum(x, axis)`, explicit SIMD `vec<f32, 16>`.
 - **Tensor IR with kernel fusion:** `relu(x @ w + b)` is a single GEMM whose epilogue

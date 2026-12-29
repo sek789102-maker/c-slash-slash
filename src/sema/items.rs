@@ -109,6 +109,15 @@ impl Sema {
     }
 
     fn fn_signature(&mut self, f: &mut FnDecl) -> Result<FnSig> {
+        *self.dim_scope.borrow_mut() = Some((Default::default(), true));
+        let sig = self.fn_signature_in_scope(f);
+        if let Some((names, _)) = self.dim_scope.borrow_mut().take() {
+            self.fn_dims.insert(f.name.clone(), names);
+        }
+        sig
+    }
+
+    fn fn_signature_in_scope(&mut self, f: &mut FnDecl) -> Result<FnSig> {
         let mut params = Vec::new();
         for p in &mut f.params {
             let t = self.resolve(&p.ty, !f.kernel)?;
@@ -135,12 +144,14 @@ impl Sema {
             crate::bindings::ret(ret).or_else(|m| err(m, f.span))?;
         }
         f.ret_resolved = Some(ret);
+        f.dim_checks = super::dims::entry_checks(f);
         Ok(FnSig { params, ret, kernel: f.kernel, is_extern: false })
     }
 
     fn fn_body(&mut self, f: &mut FnDecl) -> Result<()> {
         let ret = f.ret_resolved.unwrap();
         self.cur_fn = Some(FnCtx { ret, kernel: f.kernel });
+        *self.dim_scope.borrow_mut() = self.fn_dims.get(&f.name).map(|n| (n.clone(), false));
         self.scopes = vec![Default::default()];
         self.loops.clear();
         self.regions.clear();
@@ -152,6 +163,7 @@ impl Sema {
             }
         }
         self.block(&mut f.body)?;
+        *self.dim_scope.borrow_mut() = None;
         if ret != Type::VOID && !returns(&f.body) {
             return err(format!("function `{}` may end without returning a `{ret}`", f.name), f.span);
         }

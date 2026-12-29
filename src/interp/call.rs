@@ -161,6 +161,14 @@ impl<'p> Interp<'p> {
             return fail(format!("stack overflow (more than {MAX_DEPTH} nested calls)"));
         }
         self.tick()?;
+        // Named dimensions shared by parameters must agree (`[B, D]`, see sema/dims.rs).
+        for &(d, (pi, pk), (qi, qk)) in &f.dim_checks {
+            let (a, b) = (locs[pi].read()?.tensor()?.dims[pk], locs[qi].read()?.tensor()?.dims[qk]);
+            if a != b {
+                let (x, y) = (&f.params[pi].name, &f.params[qi].name);
+                return Err(Stop::Error(format!("dimension `{d}` differs between `{x}` and `{y}` ({a} vs {b})"), Some(f.span)));
+            }
+        }
         let (saved_base, saved_fn, mark) = (self.base, self.current, self.env.len());
         self.base = mark;
         self.current = Some(f);

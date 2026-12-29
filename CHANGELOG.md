@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.6.0 (in progress) — AI stack
+## v0.6.0 — AI stack
 
 ### Automatic differentiation
 - `grad(f, x, ...)`: reverse-mode gradients of whole C// functions — loops, `if`, early
@@ -125,6 +125,14 @@
   not run on NPU hardware here).
 
 ### Language and runtime
+- Named dimensions: `fn linear(x: &tensor<f32, [B, I]>, w: &tensor<f32, [I, O]>) ->
+  tensor<f32, [B, O]>`. A call binds the callee's names to the argument sizes (numbers or
+  the caller's own names) and the result type gets them; `@`, broadcasting, assignment
+  and returns reject two different names. Sizes known only at run time are compared when
+  the function starts (both backends, `@export` too).
+- `scripts/sanitize.sh` reports PASS only for examples that passed.
+- Fix (Windows): `c2c fetch` failed to clone git dependencies: git cannot use the
+  `\\?\` paths that path canonicalization produces.
 - Fixed: CUDA kernels calling `relu`, `gelu`, `sigmoid`, `min`, `max`, `abs`, `step` or
   `sign` did not compile (the runtime helpers were host-only).
 - `sleep_ms(ms)`. `ascii_int` moved from `std/http` to `std/binary`.

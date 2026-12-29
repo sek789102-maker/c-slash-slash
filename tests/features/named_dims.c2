@@ -1,0 +1,38 @@
+// Named dimensions: a call binds the callee's names to the argument sizes and the
+// result has the caller's sizes; grad and vmap work through such functions. A size
+// known only at run time is checked when the function starts (named_dims_runtime.c2);
+// mismatches the compiler can see are compile errors (sema tests).
+// expect: mlp: 5 3 4.2
+// expect: shapes: 5 x 3 from a [N, D] input
+// expect: grad: 4 x 8 -1.5
+// expect: vmap: 6 x 3
+fn linear(x: &tensor<f32, [B, I]>, w: &tensor<f32, [I, O]>, b: &tensor<f32, [O]>) -> tensor<f32, [B, O]> {
+    return x @ w + b;
+}
+
+fn mlp(x: &tensor<f32, [N, D]>, w1: &tensor<f32, [D, H]>, b1: &tensor<f32, [H]>, w2: &tensor<f32, [H, C]>, b2: &tensor<f32, [C]>) -> tensor<f32, [N, C]> {
+    let h: tensor<f32, [N, H]> = relu(linear(x, w1, b1));
+    return linear(h, w2, b2);
+}
+
+fn loss(w1: &tensor<f32, [D, H]>, x: &tensor<f32, [N, D]>) -> f32 {
+    return -sum(relu(x @ w1));
+}
+
+fn row_score(v: &tensor<f32, [D]>, w: &tensor<f32, [D, C]>) -> tensor<f32, [C]> {
+    return reshape(reshape(clone(v), 1, shape(v, 0)) @ w, shape(w, 1));
+}
+
+let x: tensor<f32, [?, ?]> = full(1.0, 5, 4);
+let w1: tensor<f32, [4, 8]> = full(0.5, 4, 8);
+let b1: tensor<f32, [?]> = full(0.1, 8);
+let w2: tensor<f32, [?, ?]> = full(0.25, 8, 3);
+let b2: tensor<f32, [3]> = full(0.0, 3);
+let y = mlp(x, w1, b1, w2, b2);
+print("mlp:", shape(y, 0), shape(y, 1), round(y[0, 0] * 1000.0) / 1000.0);
+print("shapes:", shape(y, 0), "x", shape(y, 1), "from a [N, D] input");
+let xs: tensor<f32, [?, ?]> = full(0.25, 6, 4);
+let g = grad(loss, w1, xs);
+print("grad:", shape(g, 0), "x", shape(g, 1), g[0, 0]);
+let s = vmap(row_score, xs, w2[0..4, ..]);
+print("vmap:", shape(s, 0), "x", shape(s, 1));

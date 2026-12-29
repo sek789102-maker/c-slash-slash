@@ -64,7 +64,7 @@ pub fn kernel_param_type(t: Type) -> String {
 pub fn fixed(d: Dim) -> u64 {
     match d {
         Dim::Fixed(n) => n,
-        Dim::Dyn => unreachable!("inline tensors have static shapes"),
+        _ => unreachable!("inline tensors have static shapes"),
     }
 }
 

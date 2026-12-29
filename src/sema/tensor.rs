@@ -62,7 +62,7 @@ impl Sema {
         for (axis, (arg, dim)) in args.iter_mut().zip(&dims).enumerate() {
             let size = match dim {
                 Dim::Fixed(n) => Some(*n as i128),
-                Dim::Dyn => None,
+                _ => None,
             };
             let oob = |v: i128, inclusive: bool| v < 0 || size.is_some_and(|n| if inclusive { v > n } else { v >= n });
             match arg {
@@ -110,7 +110,7 @@ impl Sema {
         };
         te == ae
             && td.len() == ad.len()
-            && td.iter().zip(&ad).all(|(a, b)| !matches!((a, b), (Dim::Fixed(x), Dim::Fixed(y)) if x != y))
+            && td.iter().zip(&ad).all(|(a, b)| !a.conflicts(*b))
     }
 
     /// Initializer of a declaration (or struct field) whose declared type is a tensor.
@@ -159,7 +159,7 @@ impl Sema {
         }
         let out = broadcast(&dims, &vd).filter(|out| out.len() == dims.len());
         match out {
-            Some(out) if out.iter().zip(&dims).all(|(o, d)| !matches!((o, d), (Dim::Fixed(a), Dim::Fixed(b)) if a != b)) => Ok(()),
+            Some(out) if out.iter().zip(&dims).all(|(o, d)| !o.conflicts(*d)) => Ok(()),
             _ => err(format!("shape mismatch: cannot assign `{v}` to `{target}`"), value.span),
         }
     }
@@ -185,10 +185,8 @@ impl Sema {
             if ld.len() != 2 || rd.len() != 2 {
                 return err("`@` multiplies 2-D tensors (matrices)", span);
             }
-            if let (Dim::Fixed(k1), Dim::Fixed(k2)) = (ld[1], rd[0]) {
-                if k1 != k2 {
-                    return err(format!("matmul shape mismatch: `{lt}` @ `{rt}` ({k1} != {k2})"), span);
-                }
+            if ld[1].conflicts(rd[0]) {
+                return err(format!("matmul shape mismatch: `{lt}` @ `{rt}` ({} != {})", ld[1], rd[0]), span);
             }
             let out_elem = if le.is_int() { Type::I32 } else { le };
             if le.is_int() && le != Type::I8 {
@@ -272,8 +270,13 @@ pub fn broadcast(a: &[Dim], b: &[Dim]) -> Option<Vec<Dim>> {
             (Some(x), None) | (None, Some(x)) => x,
             (Some(Dim::Fixed(x)), Some(Dim::Fixed(y))) if x == y || y == 1 => Dim::Fixed(x),
             (Some(Dim::Fixed(1)), Some(y)) => y,
+            (Some(x), Some(Dim::Fixed(1))) => x,
             (Some(Dim::Fixed(_)), Some(Dim::Fixed(_))) => return None,
-            (Some(Dim::Fixed(x)), Some(Dim::Dyn)) | (Some(Dim::Dyn), Some(Dim::Fixed(x))) if x != 1 => Dim::Fixed(x),
+            (Some(Dim::Fixed(x)), Some(_)) | (Some(_), Some(Dim::Fixed(x))) => Dim::Fixed(x),
+            // Two names: the same size, or a mismatch the signature rules out.
+            (Some(Dim::Named(a)), Some(Dim::Named(b))) if a == b => Dim::Named(a),
+            (Some(Dim::Named(_)), Some(Dim::Named(_))) => return None,
+            (Some(Dim::Named(a)), Some(Dim::Dyn)) | (Some(Dim::Dyn), Some(Dim::Named(a))) => Dim::Named(a),
             _ => Dim::Dyn,
         };
     }

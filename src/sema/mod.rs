@@ -8,6 +8,7 @@
 
 mod ad;
 mod call;
+pub mod dims;
 pub mod einsum;
 mod expr;
 mod ext;
@@ -98,6 +99,10 @@ pub struct Sema {
     regions: Vec<Region>,
     loops: Vec<LoopKind>,
     cur_fn: Option<FnCtx>,
+    /// Named dimensions in scope (`[B, D]`), and whether a signature is declaring them.
+    dim_scope: std::cell::RefCell<Option<(std::collections::HashSet<String>, bool)>>,
+    /// The named dimensions each function's signature declares.
+    fn_dims: HashMap<String, std::collections::HashSet<String>>,
 }
 
 pub fn check_program(program: &mut Program) -> Result<()> {
@@ -109,6 +114,8 @@ pub fn check_program(program: &mut Program) -> Result<()> {
         regions: Vec::new(),
         loops: Vec::new(),
         cur_fn: None,
+        dim_scope: Default::default(),
+        fn_dims: HashMap::new(),
     };
     s.check(program)
 }
@@ -141,7 +148,7 @@ impl Sema {
                     return err(format!("tensor rank must be 1..={MAX_RANK}"), *span);
                 }
                 let dims = dims.iter().map(|d| self.resolve_dim(d, *span)).collect::<Result<Vec<_>>>()?;
-                let storage = if dims.contains(&Dim::Dyn) { Storage::Heap } else { Storage::Inline };
+                let storage = if dims.iter().all(|d| d.is_fixed()) { Storage::Inline } else { Storage::Heap };
                 if storage == Storage::Inline && crate::types::static_len(&dims).is_none() {
                     return err("tensor is too large", *span);
                 }
@@ -198,7 +205,15 @@ impl Sema {
             DimExpr::Name(name, span) => match self.consts.get(name) {
                 Some((_, ConstVal::Int(v))) if *v > 0 => Ok(Dim::Fixed(*v as u64)),
                 Some(_) => err(format!("constant `{name}` must be a positive integer to be a dimension"), *span),
-                None => err(format!("unknown constant `{name}` in tensor shape"), *span),
+                None => match &mut *self.dim_scope.borrow_mut() {
+                    Some((names, true)) => {
+                        names.insert(name.clone());
+                        Ok(Dim::named(name))
+                    }
+                    Some((names, false)) if names.contains(name) => Ok(Dim::named(name)),
+                    _ => Err(crate::diagnostics::CompileError::new(format!("unknown constant or dimension `{name}` in tensor shape"), *span)
+                        .with_help("a named dimension is declared by using it in a function's parameters or result")),
+                },
             },
         }
     }

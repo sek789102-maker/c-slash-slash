@@ -337,6 +337,6 @@ impl Loc {
 pub fn dim_size(d: &Dim) -> usize {
     match d {
         Dim::Fixed(n) => *n as usize,
-        Dim::Dyn => 0,
+        _ => 0,
     }
 }

@@ -51,7 +51,7 @@ impl Ctx<'_> {
     pub(super) fn dim(&self, x: &str, t: Type, j: usize) -> String {
         match dims_of(t)[j] {
             Dim::Fixed(n) => n.to_string(),
-            Dim::Dyn => format!("shape({x}, {j})"),
+            _ => format!("shape({x}, {j})"),
         }
     }
 

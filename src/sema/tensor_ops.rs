@@ -86,7 +86,7 @@ pub(super) fn check(s: &mut Sema, name: &str, args: &mut [Expr], expected: Optio
             for p in args[1..3].iter_mut() {
                 let (pe, pd, _) = tensor_arg(s, p, name, false)?;
                 let last = *dims.last().unwrap();
-                let ok = pe == elem && pd.len() == 1 && !matches!((pd[0], last), (Dim::Fixed(a), Dim::Fixed(b)) if a != b);
+                let ok = pe == elem && pd.len() == 1 && !pd[0].conflicts(last);
                 if !ok {
                     return err(format!("layernorm gamma/beta must be `tensor<{elem}, [{}]>`", fmt_dim(last)), p.span);
                 }
@@ -172,8 +172,5 @@ pub(super) fn check(s: &mut Sema, name: &str, args: &mut [Expr], expected: Optio
 }
 
 fn fmt_dim(d: Dim) -> String {
-    match d {
-        Dim::Fixed(n) => n.to_string(),
-        Dim::Dyn => "?".into(),
-    }
+    d.to_string()
 }

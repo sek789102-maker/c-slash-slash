@@ -237,6 +237,9 @@ pub struct FnDecl {
     pub checkpoint: bool,
     /// `@export fn` — callable from C and Python in a library built with `--lib`.
     pub export: bool,
+    /// Parameter axes that share a named dimension, compared when the function starts
+    /// (set by sema, see sema/dims.rs).
+    pub dim_checks: Vec<crate::sema::dims::DimCheck>,
     pub span: Span,
 }
 

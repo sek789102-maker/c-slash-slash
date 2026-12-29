@@ -10,7 +10,7 @@ use crate::types::{Dim, Kind, Storage, Type};
 pub fn ty(t: Type) -> String {
     match t.kind() {
         Kind::Tensor { elem, dims, storage } => {
-            let all_dyn = storage != Storage::Inline && !dims.contains(&Dim::Dyn);
+            let all_dyn = storage != Storage::Inline && dims.iter().all(|d| d.is_fixed());
             let d: Vec<String> = dims
                 .iter()
                 .map(|d| match d {

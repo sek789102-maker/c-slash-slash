@@ -1,5 +1,6 @@
 //! Sema unit tests, split by topic. `check` runs lexer + parser + sema on one file.
 
+mod dims;
 mod lang;
 mod ownership;
 mod tensors;

@@ -90,13 +90,13 @@ impl Gen<'_> {
                     format!("c2rt::to_heap({code})")
                 };
                 // Declared sizes that the source type does not guarantee are checked.
-                let unchecked = tdims.iter().zip(&sdims).any(|(t, s)| matches!((t, s), (Dim::Fixed(_), Dim::Dyn)));
+                let unchecked = tdims.iter().zip(&sdims).any(|(t, s)| t.is_fixed() && !s.is_fixed());
                 if unchecked {
                     let want: Vec<String> = tdims
                         .iter()
                         .map(|d| match d {
                             Dim::Fixed(n) => n.to_string(),
-                            Dim::Dyn => "-1".into(),
+                            _ => "-1".into(),
                         })
                         .collect();
                     format!("c2rt::checked({value}, {{{}}}, {loc})", want.join(", "))

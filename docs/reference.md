@@ -19,7 +19,7 @@
 | `i8 i16 i32 i64`, `u8 u16 u32 u64` | integers (`int8` = `i8`); small types wrap at their width |
 | `f16 bf16 f32 f64` | floats (`f16`/`bf16` computed in f32, rounded back after every op) |
 | `bool`, `str` | booleans, read-only strings |
-| `tensor<T, [d0, d1, ...]>` | n-d array; each dim is a constant or `?` (dynamic). All-static: inline storage. Any `?`: owned heap storage (move-only, RAII) |
+| `tensor<T, [d0, d1, ...]>` | n-d array; each dim is a constant, `?` (dynamic) or a name (see below). All-static: inline storage. Otherwise owned heap storage (move-only, RAII) |
 | `vec<T, N>` | explicit SIMD vector of `N` lanes |
 | `atomic<T>` | atomic integer, usable from parallel loops |
 | `device<T>` | GPU (or emulated) buffer, move-only |
@@ -28,6 +28,47 @@
 | `struct Name { field: T, ... }` | records; owning if a field owns heap memory |
 
 There are no implicit conversions between variables: use `expr as T`.
+
+### Named dimensions
+
+A dimension in a function's signature can be a name that is not a constant: `B`, `D`,
+`heads`. The name stands for one size, the same everywhere the signature and body use it.
+It is dynamic (heap storage) but checked:
+
+- **at compile time**, wherever the sizes are known: `@`, broadcasting, assignments and
+  returns reject two different names (`D` vs `H`) and two different numbers;
+- **at each call**: the arguments bind the callee's names (to numbers or to the caller's
+  own names), a name bound twice to different sizes is an error at the argument, and the
+  result type carries the caller's sizes;
+- **when the function starts**, for sizes only known at run time: parameters sharing a
+  name must agree, or the program stops with `file:line: runtime error: dimension `D`
+  differs between `x` and `w` (3 vs 4)`. Both backends check; the cost is one comparison
+  per shared name per call.
+
+```c2
+fn linear(x: &tensor<f32, [B, I]>, w: &tensor<f32, [I, O]>, b: &tensor<f32, [O]>) -> tensor<f32, [B, O]> {
+    return x @ w + b;
+}
+
+fn mlp(x: &tensor<f32, [N, D]>, w1: &tensor<f32, [D, H]>, b1: &tensor<f32, [H]>, w2: &tensor<f32, [H, C]>, b2: &tensor<f32, [C]>) -> tensor<f32, [N, C]> {
+    let h: tensor<f32, [N, H]> = relu(linear(x, w1, b1));
+    return linear(h, w2, b2); // linear(x, w2, b2) is a compile error: `I` is `D`, then `H`
+}
+
+let x: tensor<f32, [?, ?]> = full(1.0, 5, 4);
+let w1: tensor<f32, [4, 8]> = full(0.5, 4, 8);
+let b1: tensor<f32, [?]> = full(0.1, 8);
+let w2: tensor<f32, [?, ?]> = full(0.25, 8, 3);
+let b2: tensor<f32, [3]> = full(0.0, 3);
+let y = mlp(x, w1, b1, w2, b2); // tensor<f32, [?, 3]>: C bound to 3
+print(shape(y, 0), shape(y, 1));
+```
+
+Names are declared by the signature (parameters or result) and usable in the body; a
+name that is neither a constant nor in the signature is an error. A local declaration
+with a name (`let h: tensor<f32, [N, H]>`) is checked at compile time only. `grad`,
+`vmap` and `@export` accept functions with named dimensions; exported ones see them as
+unknown sizes (`None` in the Python stubs).
 
 ## Operators (lowest to highest precedence)
 

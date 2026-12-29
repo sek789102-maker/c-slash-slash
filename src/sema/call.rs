@@ -62,10 +62,15 @@ impl Sema {
             if args.len() != sig.params.len() {
                 return err(format!("`{name}` expects {} argument(s), found {}", sig.params.len(), args.len()), span);
             }
+            let named = sig.params.iter().any(|p| super::dims::has_named(*p)) || super::dims::has_named(sig.ret);
+            let mut binds = std::collections::HashMap::new();
             for (arg, &p) in args.iter_mut().zip(&sig.params) {
-                self.argument(arg, p)?;
+                let t = self.argument(arg, if named { super::dims::erase(p) } else { p })?;
+                if let Err((d, a, b)) = super::dims::bind(&mut binds, p, t) {
+                    return err(format!("dimension `{d}` of `{name}` is `{a}` in an earlier argument but `{b}` here"), arg.span);
+                }
             }
-            return Ok(sig.ret);
+            return Ok(if named { super::dims::subst(sig.ret, &binds) } else { sig.ret });
         }
         if let Some(t) = self.tensor_builtin(name, args, expected, span)? {
             return Ok(t);
@@ -174,7 +179,8 @@ impl Sema {
     }
 
     /// Checks one argument against a parameter type (by value or by reference).
-    pub(super) fn argument(&mut self, arg: &mut Expr, param: Type) -> Result<()> {
+    /// Checks an argument against parameter type `param`; returns the argument's type.
+    pub(super) fn argument(&mut self, arg: &mut Expr, param: Type) -> Result<Type> {
         if let Some((inner, mutable)) = param.as_ref() {
             let is_place = matches!(
                 arg.kind,
@@ -192,15 +198,15 @@ impl Sema {
             }
             let t = if is_place { self.place_access(arg, access)? } else { self.expr(arg, Some(inner))? };
             if inner.is_tensor() && t.is_tensor() && self.tensor_fits(inner, t) {
-                return Ok(());
+                return Ok(t);
             }
-            return expect_type(inner, t, arg.span);
+            return expect_type(inner, t, arg.span).map(|_| t);
         }
         let t = self.expr(arg, Some(param))?;
         if param == Type::STR || t == param || (param.is_tensor() && t.is_tensor() && self.tensor_fits(param, t)) {
-            return self.consume(arg);
+            return self.consume(arg).map(|_| t);
         }
-        expect_type(param, t, arg.span)
+        expect_type(param, t, arg.span).map(|_| t)
     }
 
     fn atomic_call(&mut self, name: &str, args: &mut [Expr], span: Span) -> Result<Type> {

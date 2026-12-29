@@ -1,0 +1,14 @@
+// A named dimension whose sizes are only known at run time is checked when the
+// function starts, in both backends.
+// expect-error: named_dims_runtime.c2:6
+// expect-error: dimension `D` differs between `x` and `w` (3 vs 4)
+// expect: before
+fn project(x: &tensor<f32, [N, D]>, w: &tensor<f32, [D, H]>) -> tensor<f32, [N, H]> {
+    return x @ w;
+}
+
+let x: tensor<f32, [?, ?]> = full(1.0, 2, 3);
+let w: tensor<f32, [?, ?]> = full(1.0, 4, 5);
+print("before");
+let y = project(x, w);
+print(shape(y, 0));

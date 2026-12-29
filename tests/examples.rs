@@ -139,6 +139,7 @@ fn cuda_emission_is_valid_cuda() {
             .args(["-std=c++20", "-include", "__clang_cuda_builtin_vars.h"])
             .args(["-D__global__=__attribute__((global))", "-D__host__=__attribute__((host))"])
             .arg("-D__device__=__attribute__((device))")
+            .args(c2c::gpubuild::NO_DEVICE_FLOAT128)
             .arg(&path)
             .output()
             .unwrap();

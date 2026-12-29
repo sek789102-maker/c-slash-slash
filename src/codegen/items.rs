@@ -145,6 +145,13 @@ impl Gen<'_> {
             let id = self.prof_region(format!("{} ({}:{})", f.name, self.sources.path(f.span.file), f.span.line));
             self.line(&format!("c2rt::ProfScope c2_prof({id});"));
         }
+        // Named dimensions shared by parameters must agree (`[B, D]`, see sema/dims.rs).
+        for &(d, (pi, pk), (qi, qk)) in &f.dim_checks {
+            let (x, y) = (var_name(&f.params[pi].name), var_name(&f.params[qi].name));
+            let msg = c_string(&format!("dimension `{d}` differs between `{}` and `{}`", f.params[pi].name, f.params[qi].name));
+            let (a, b) = (format!("c2rt::dim({x}, INT64_C({pk}))"), format!("c2rt::dim({y}, INT64_C({qk}))"));
+            self.line(&format!("if ({a} != {b}) c2rt::fail({}, {msg}, {a}, {b});", self.loc(f.span)));
+        }
         self.plan_skip = self.planning(&f.body, f.kernel);
         self.stmts(&f.body);
         self.plan_skip = None;

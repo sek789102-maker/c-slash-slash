@@ -198,7 +198,7 @@ impl Parser {
         let params = self.params()?;
         let ret = if self.eat(Sym::Arrow) { Some(self.type_expr()?) } else { None };
         let body = self.block()?;
-        Ok(FnDecl { name, params, ret, ret_resolved: None, body, inline, kernel, grad_rule: None, checkpoint: false, export: false, span })
+        Ok(FnDecl { name, params, ret, ret_resolved: None, body, inline, kernel, grad_rule: None, checkpoint: false, export: false, dim_checks: Vec::new(), span })
     }
 
     fn extern_fn(&mut self, span: Span) -> Result<ExternFn> {

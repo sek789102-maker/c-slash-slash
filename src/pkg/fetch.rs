@@ -33,10 +33,20 @@ fn write_lock(root: &Path, lock: &BTreeMap<String, Locked>) -> Result<(), String
     std::fs::write(root.join(LOCKFILE), text).map_err(|e| format!("error: cannot write {LOCKFILE}: {e}"))
 }
 
+/// A path as git accepts it: without the Windows verbatim prefix `\\?\` that
+/// `canonicalize` adds (git cannot create or enter such directories).
+fn git_path(p: &Path) -> String {
+    let s = p.display().to_string();
+    match s.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => s.strip_prefix(r"\\?\").map_or(s.clone(), str::to_string),
+    }
+}
+
 fn git(args: &[&str], dir: Option<&Path>) -> Result<String, String> {
     let mut cmd = Command::new("git");
     if let Some(d) = dir {
-        cmd.arg("-C").arg(d);
+        cmd.arg("-C").arg(git_path(d));
     }
     let out = cmd.args(args).output().map_err(|e| format!("error: cannot run git: {e}"))?;
     if !out.status.success() {
@@ -70,7 +80,7 @@ fn fetch_into(root: &Path, update: bool, log: &mut Vec<String>, visited: &mut Ve
             let pinned = lock.get(&dep.name).filter(|l| !update && l.url == *url).map(|l| l.commit.clone());
             if !dir.join(".git").exists() {
                 std::fs::create_dir_all(dir.parent().expect("deps dir")).map_err(|e| format!("error: {e}"))?;
-                git(&["clone", "--quiet", url, &dir.display().to_string()], None)?;
+                git(&["clone", "--quiet", url, &git_path(&dir)], None)?;
                 log.push(format!("fetched {} from {url}", dep.name));
             } else if update || pinned.is_none() {
                 git(&["fetch", "--quiet", "--tags", "origin"], Some(&dir))?;
@@ -119,5 +129,18 @@ pub fn new_project(dir: &Path, lib: bool) -> Result<(), String> {
         write("src/main.c2", "import \"lib.c2\";\n\nprint(\"2 + 3 =\", add(2, 3));\n")
     } else {
         write("src/main.c2", "import \"std/math.c2\";\n\nprint(\"Hello from C//!\", \"| gcd(84, 36) =\", gcd(84, 36));\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::git_path;
+    use std::path::Path;
+
+    #[test]
+    fn git_paths_drop_the_verbatim_prefix() {
+        assert_eq!(git_path(Path::new(r"\\?\C:\a\b")), r"C:\a\b");
+        assert_eq!(git_path(Path::new(r"\\?\UNC\srv\share\x")), r"\\srv\share\x");
+        assert_eq!(git_path(Path::new("/tmp/a")), "/tmp/a");
     }
 }
