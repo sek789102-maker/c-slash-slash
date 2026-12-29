@@ -76,13 +76,28 @@
   the app may open sockets (`INTERNET` permission) so it can serve a model on the phone.
 
 ### Speed
+- `vmap(f, xs, ...)`: `f` over the leading axis of `xs`, stacked; generated as C//, so it
+  composes with `grad` / `hvp` and the interpreter.
 - `std/flash`: FlashAttention (blocked online softmax, no score matrix, grouped-query
   heads, differentiable); `std/llm` attention uses it. 34x faster than `attention` at
   2048 tokens.
 - `std/sparse`: CSR matrices, `spmm` / `spmv`, transpose, COO construction, magnitude
   pruning; `spmm` is differentiable in the dense operand and the stored values.
+- Whole-block graphs: a tensor `let` used once, as an operand of a later tensor
+  expression in the same block, is folded into it, so `let h = x @ w; relu(h + b)` is one
+  GEMM with a bias + ReLU epilogue (`--no-plan` turns this off).
+- Memory planning: heap tensors are freed right after their last use, and a per-thread
+  caching allocator (size classes) hands the blocks back out, so loops stop calling the
+  system allocator after their first iteration. `C2_MEM=1` reports peak memory and reuse.
+- Self-tuning GEMM: `C2_TUNE=1` times candidate block sizes per matmul shape class on the
+  real operands and keeps the fastest (bit-identical results; up to +29% measured);
+  `C2_TUNE_FILE` keeps the table across runs.
+- `std/dist`: multi-process / multi-node data parallelism over TCP — ring all-reduce
+  (bit-identical on every rank), broadcast, barrier, sharding;
+  `examples/data_parallel.c2` checks that N ranks train exactly like one process.
 
 ### Language and runtime
+- `sleep_ms(ms)`. `ascii_int` moved from `std/http` to `std/binary`.
 - `resize` of a `&mut` tensor parameter is a compile error (it may be a view); it used to
   fail in the C++ backend.
 - Program arguments: `c2c run file.c2 -- args` / `c2c interp file.c2 -- args`,

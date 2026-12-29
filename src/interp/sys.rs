@@ -122,6 +122,10 @@ impl<'p> Interp<'p> {
         Ok(Some(match name {
             "arg_count" => i(self.opts.args.len() as i64),
             "flush" => Value::Void,
+            "sleep_ms" => {
+                std::thread::sleep(std::time::Duration::from_millis(int(0).max(0) as u64));
+                Value::Void
+            }
             "arg" => {
                 let a = usize::try_from(int(0)).ok().and_then(|k| self.opts.args.get(k)).cloned().unwrap_or_default();
                 Value::Str(Rc::from(a.as_str()))

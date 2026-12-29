@@ -15,6 +15,7 @@ inline void set_args(int argc, char** argv) noexcept {
 }
 inline i64 arg_count() noexcept { return static_cast<i64>(args_store().size()); }
 inline void flush() noexcept { std::fflush(stdout); }
+inline void sleep_ms(i64 ms) noexcept { std::this_thread::sleep_for(std::chrono::milliseconds(ms > 0 ? ms : 0)); }
 inline std::string_view arg(i64 i) noexcept {
     auto& a = args_store();
     return i >= 0 && i < static_cast<i64>(a.size()) ? a[static_cast<std::size_t>(i)] : std::string_view();

@@ -327,6 +327,7 @@ Little-endian decoding of byte tensors and a growable byte buffer.
 | `fn bytes_eq(b: &tensor<u8, [?]>, from: i64, to: i64, t: &tensor<u8, [?]>) -> bool` | True if `b[from..to]` equals `t`. |
 | `fn bytes_find(b: &tensor<u8, [?]>, s: str, from: i64) -> i64` | The first offset at or after `from` where `s` occurs, or -1. |
 | `fn bytes_slice(b: &tensor<u8, [?]>, from: i64, to: i64) -> tensor<u8, [?]>` | A copy of `b[from..to]`. |
+| `fn ascii_int(t: &tensor<u8, [?]>) -> i64` | The decimal number in `t`, or -1. |
 | `struct Buf { ... }` | A growable byte buffer: `data[0..len]` is the content. |
 | `fn buf_new() -> Buf` | An empty buffer. |
 | `fn buf_reserve(b: &mut Buf, n: i64)` | Makes room for `n` more bytes. |
@@ -686,7 +687,6 @@ A small HTTP/1.1 server toolkit over the `tcp_*` builtins: requests, responses, 
 | `fn bytes_is(t: &tensor<u8, [?]>, s: str) -> bool` | True if bytes `t` are exactly `s`. |
 | `fn ascii_lower(c: u8) -> u8` | Lower-case ASCII of byte `c`. |
 | `fn http_header(h: &tensor<u8, [?]>, end: i64, name: str) -> tensor<u8, [?]>` | The value of header `name` (lower case) in the header block `h[0..end]`, or empty. |
-| `fn ascii_int(t: &tensor<u8, [?]>) -> i64` | The decimal number in `t`, or -1. |
 | `fn http_read(conn: i64, ms: i64, max_body: i64) -> HttpRequest` | Reads one request from `conn`, waiting up to `ms` milliseconds for each part; the body is capped at `max_body` bytes. |
 | `fn http_reason(status: i64, b: &mut Buf)` | The reason phrase of a status code. |
 | `fn http_respond(conn: i64, status: i64, content_type: str, body: &tensor<u8, [?]>) -> bool` | Sends a complete response and closes the connection. |
@@ -744,3 +744,23 @@ Sparse CSR matrices: conversion, sparse x dense products, transpose, pruning, di
 | `@grad(spmm_grad) fn spmm(s: &Csr, b: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | `s @ b` for a dense `b` `[cols, n]`; differentiable in `b` and in `s.val`. |
 | `fn prune_threshold(w: &tensor<f32, [?, ?]>, sparsity: f32) -> f32` | The magnitude threshold that zeroes the `sparsity` fraction (0..1) of `w`'s entries. |
 | `fn prune(w: &tensor<f32, [?, ?]>, sparsity: f32) -> Csr` | Magnitude pruning: `w` without (about) its `sparsity` fraction of smallest entries. |
+
+## std/dist
+
+Multi-process / multi-node data parallelism over TCP: ring all-reduce, broadcast, barrier, sharding.
+
+| Declaration | Description |
+|---|---|
+| `const DIST_PIECE: i64 = 16384` | Floats moved per message (64 KiB: fits any socket buffer, so the lock-step send-then-receive of the ring cannot deadlock). |
+| `struct Group { ... }` | A process group: this process is `rank` of `world`, linked by TCP to the next rank (`next`, which it sends to) and the previous one (`prev`, which it receives from). |
+| `fn dist_init(next_host: str, port: i64, rank: i64, world: i64) -> Group` | Joins the ring: rank `r` listens on `port + r` and connects to `next_host` (the address of rank `r + 1`, wrapping around) at `port + r + 1`. Waits up to a minute for the other ranks to start. With `world` 1 there are no connections. |
+| `fn dist_close(g: &Group)` | Closes this process's links. |
+| `fn dist_lo(g: &Group, n: i64) -> i64` | First item of this rank's share when `n` items are split evenly over the group. |
+| `fn dist_hi(g: &Group, n: i64) -> i64` | One past the last item of this rank's share of `n` items. |
+| `fn dist_pack(x: &tensor<f32, [?]>, lo: i64, hi: i64) -> tensor<u8, [?]>` | Little-endian bytes of `x[lo..hi]`. |
+| `fn dist_recv(g: &Group, n: i64) -> tensor<f32, [?]>` | Receives exactly `n` floats from the previous rank. |
+| `fn dist_exchange(g: &Group, x: &mut tensor<f32, [?]>, s0: i64, s1: i64, r0: i64, r1: i64, add: bool)` | Sends `x[s0..s1]` to the next rank while receiving `x[r0..r1]` from the previous one, in lock step, adding the received values when `add` is true. |
+| `fn dist_sum(g: &Group, x: &mut tensor<f32, [?]>)` | Sums `x` over all ranks in place (ring all-reduce: each rank sends and receives about 2x the size of `x`, whatever the number of ranks). |
+| `fn dist_mean(g: &Group, x: &mut tensor<f32, [?]>)` | Averages `x` over all ranks in place (for gradients of data-parallel training). |
+| `fn dist_broadcast(g: &Group, x: &mut tensor<f32, [?]>)` | Copies rank 0's `x` to every rank (for initial weights). |
+| `fn dist_barrier(g: &Group)` | Waits until every rank has reached this point. |

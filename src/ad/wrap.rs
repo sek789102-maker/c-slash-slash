@@ -53,7 +53,7 @@ impl Ctx<'_> {
     }
 
     /// Arguments that call `f` from inside a wrapper (borrowed values are cloned).
-    fn call_args(f: &FnDecl, rename0: Option<&str>) -> Vec<String> {
+    pub(super) fn call_args(f: &FnDecl, rename0: Option<&str>) -> Vec<String> {
         f.params
             .iter()
             .enumerate()
@@ -115,6 +115,7 @@ impl Ctx<'_> {
                 self.line(1, "return __y;");
             }
             "ad_gradcheck" => self.gen_gradcheck(f, x)?,
+            "ad_vmap" => self.gen_vmap(f)?,
             "ad_jvp" => {
                 let mask = self.first_mask(f);
                 self.want(Job::Jvp(name.into(), mask.clone()));

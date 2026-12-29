@@ -53,21 +53,6 @@ fn http_header(h: &tensor<u8, [?]>, end: i64, name: str) -> tensor<u8, [?]> {
     return zeros(0);
 }
 
-/// The decimal number in `t`, or -1.
-fn ascii_int(t: &tensor<u8, [?]>) -> i64 {
-    var v: i64 = 0;
-    if shape(t, 0) == 0 {
-        return -1;
-    }
-    for i in 0..shape(t, 0) {
-        if t[i] < 48 || t[i] > 57 {
-            return -1;
-        }
-        v = v * 10 + (t[i] - 48) as i64;
-    }
-    return v;
-}
-
 /// Reads one request from `conn`, waiting up to `ms` milliseconds for each part; the
 /// body is capped at `max_body` bytes.
 fn http_read(conn: i64, ms: i64, max_body: i64) -> HttpRequest {

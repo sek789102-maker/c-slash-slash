@@ -145,3 +145,8 @@ fn cuda_emission_is_valid_cuda() {
         assert!(out.status.success(), "{side}: {}", stderr(&out));
     }
 }
+
+#[test]
+fn data_parallel_single_process() {
+    check("data_parallel", &[]);
+}

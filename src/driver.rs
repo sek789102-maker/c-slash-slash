@@ -111,6 +111,7 @@ pub fn describe_grad(input: &Path) -> Result<String, String> {
 pub fn describe_ir(input: &Path) -> Result<String, String> {
     let (mut program, mut sources) = load(input)?;
     crate::ad::analyze(&mut program, &mut sources).map_err(|e| e.render(&sources))?;
+    codegen::fold_program(&mut program);
     let mut out = String::new();
     let mut visit = |e: &crate::ast::Expr| {
         let g = crate::ir::lower(e);

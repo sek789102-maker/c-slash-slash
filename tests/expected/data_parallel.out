@@ -1,0 +1,3 @@
+ranks: 1 loss below 0.05: true
+matches single-process training: true
+all ranks hold identical weights: true

@@ -30,6 +30,7 @@ Words after `--` are the program's arguments (`arg_count()`, `arg(i)`):
 | `--portable` | Do not tune for the build machine's CPU (no `-march=native` / `-mcpu=native`) |
 | `--keep-cpp` | Keep the generated C++ next to the executable |
 | `--nan-check` | Stop at the first NaN or infinity a declaration or assignment stores, with its `.c2` line (also `c2c interp --nan-check`) |
+| `--no-plan` | Keep every tensor `let` and free tensors at the end of their scope (no cross-statement fusion, no early frees; see [performance.md](performance.md)) |
 | `--ir` | (`emit`) print the kernel-fusion plan instead of C++ |
 | `--grad` | (`emit`) print the derivative functions generated for `grad`, `hvp`, ... ([autodiff.md](autodiff.md)) |
 | `--no-line` | (`emit`) omit `#line` directives |
@@ -45,6 +46,11 @@ corpus against the compiled programs). Differences:
 * It is much slower for scalar loops (roughly 100-200 ns per loop step; tensor builtins
   such as `@`, `softmax` and `sum` run as native Rust loops).
 * `parallel for`, `simd for` and GPU kernels run sequentially (results are the same).
+* The C++ compiler may fuse a multiply and an add (`a * b + c`) into one FMA
+  instruction, which rounds once instead of twice. Matmuls, `fma` and the normalization
+  builtins round the same way in both engines, but a float computed by a plain
+  `a * b + c` can differ in the last bit (for example AdamW's moment updates after a
+  few steps).
 * `extern "C"` functions are limited to `strlen`, `abs`, `labs`, `llabs` and C math
   functions; real hardware addresses (`0x4000_0000 as *volatile u32`) cannot be accessed
   (use `mmio_sim`).
@@ -67,6 +73,9 @@ would be reformatted, which is useful in CI.
 | `CXX` | Default host C++ compiler |
 | `NO_COLOR` | Disable colored diagnostics (colors are used only when stderr is a terminal) |
 | `C2_FUZZ_ITERS`, `C2_FUZZ_SEED` | Scale / reseed the fuzz tests (see [testing.md](testing.md)) |
+| `C2_MEM=1` | (compiled programs) print peak tensor memory and allocator reuse at exit |
+| `C2_TUNE=1` / `verbose` | (compiled programs) tune matmul block sizes per shape ([performance.md](performance.md)) |
+| `C2_TUNE_FILE=path` | Keep the tuned block sizes across runs |
 
 ## Exit status
 

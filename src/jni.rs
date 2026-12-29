@@ -33,6 +33,7 @@ pub const EXAMPLES: &[(&str, &str)] = &[
     ("gpu_saxpy.c2", include_str!("../examples/gpu_saxpy.c2")),
     ("tiny_llm.c2", include_str!("../examples/tiny_llm.c2")),
     ("llm_server.c2", include_str!("../examples/llm_server.c2")),
+    ("data_parallel.c2", include_str!("../examples/data_parallel.c2")),
 ];
 
 /// Files the examples import (`import "lib/geometry.c2";`).

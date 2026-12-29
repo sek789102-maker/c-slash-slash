@@ -11,8 +11,8 @@ use crate::types::{Kind, Type};
 /// `value_and_grad(f, x, ..., out)`: the value, gradient written to `out`;
 /// `hvp(f, x, v, ...)`: Hessian-vector product; `jvp(f, x, v, ...)`: directional
 /// derivative of `f`'s result; `gradcheck(f, x, ...)`: worst relative error of `grad`
-/// against central differences.
-pub const AD_BUILTINS: &[&str] = &["grad", "value_and_grad", "hvp", "jvp", "gradcheck"];
+/// against central differences; `vmap(f, xs, ...)`: `f` over the leading axis of `xs`.
+pub const AD_BUILTINS: &[&str] = &["grad", "value_and_grad", "hvp", "jvp", "gradcheck", "vmap"];
 
 pub fn wrapper_name(builtin: &str, f: &str) -> String {
     let k = match builtin {
@@ -63,6 +63,9 @@ impl Sema {
             let ExprKind::Call(_, args) = &mut e.kind else { unreachable!() };
             return self.call(&wrapper, args, expected, span);
         }
+        if name == "vmap" {
+            return self.vmap_call(&f, &sig, args, span);
+        }
         let Some(&p0) = sig.params.first() else {
             return err(format!("`{f}` has no parameters to differentiate"), args[0].span);
         };
@@ -102,5 +105,37 @@ impl Sema {
             self.argument(a, p)?;
         }
         Ok(ret)
+    }
+
+    /// `vmap(f, xs, ...)`: `xs` batches `f`'s first parameter along a new leading axis; the
+    /// result batches `f`'s result (a number or a tensor) the same way.
+    fn vmap_call(&mut self, f: &str, sig: &super::FnSig, args: &mut [Expr], span: crate::token::Span) -> Result<Type> {
+        let Some(&p0) = sig.params.first() else {
+            return err(format!("`vmap` needs `{f}` to take the value to map over as its first parameter"), args[0].span);
+        };
+        if sig.params.iter().any(|p| p.as_ref().is_some_and(|(_, m)| m)) {
+            return err(format!("`vmap` cannot map `{f}`: it takes a `&mut` parameter"), args[0].span);
+        }
+        let batchable = |t: Type| match t.as_tensor() {
+            Some((_, dims, _)) => dims.len() < super::MAX_RANK,
+            None => t.is_numeric(),
+        };
+        let x = owned(p0.as_ref().map(|(i, _)| i).unwrap_or(p0));
+        if !batchable(x) {
+            return err(format!("`vmap` maps over numbers or tensors of rank < {}, not `{x}`", super::MAX_RANK), args[0].span);
+        }
+        if !batchable(sig.ret) {
+            return err(format!("`vmap` needs `{f}` to return a number or a tensor of rank < {}, not `{}`", super::MAX_RANK, sig.ret), args[0].span);
+        }
+        let mut params: Vec<Type> = sig.params.iter().map(|t| wrapper_param(*t)).collect();
+        params[0] = wrapper_param(crate::ad::batched(x));
+        args[0].ty = Some(Type::VOID);
+        if args.len() - 1 != params.len() {
+            return err(format!("`vmap({f}, ...)` expects {} argument(s) after the function, found {}", params.len(), args.len() - 1), span);
+        }
+        for (a, p) in args[1..].iter_mut().zip(params) {
+            self.argument(a, p)?;
+        }
+        Ok(crate::ad::batched(sig.ret))
     }
 }

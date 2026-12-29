@@ -37,6 +37,7 @@ OPTIONS:
     -l <lib>           Link a library (for extern \"C\" functions)
     --cxx <compiler>   Use a specific C++ compiler (default: $CXX, clang++, g++)
     --portable         Do not tune for the host CPU (omit -march=native)
+    --no-plan          Keep every tensor `let` (no cross-statement fusion, no early frees)
     --keep-cpp         Keep the generated .cpp next to the executable
     -h, --help         Show this help
     -V, --version      Show the compiler version
@@ -77,6 +78,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             },
             "--debug" => opts.codegen.debug = true,
             "--nan-check" => opts.codegen.nan_check = true,
+            "--no-plan" => opts.codegen.no_plan = true,
             "--openmp" => opts.openmp = true,
             "--ir" => ir = true,
             "--grad" => grad = true,

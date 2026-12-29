@@ -40,6 +40,7 @@ pub const MODULES: &[(&str, &str)] = &[
     ("openai", include_str!("openai.c2")),
     ("flash", include_str!("flash.c2")),
     ("sparse", include_str!("sparse.c2")),
+    ("dist", include_str!("dist.c2")),
 ];
 
 /// Source of module `name` (without `std/` and `.c2`).

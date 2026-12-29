@@ -125,7 +125,7 @@ declarations; the main file's top-level statements form the program's entry poin
 | Model building ([models.md](models.md)) | `einsum("spec", a, ...) take(t, ids) scatter_add(src, ids, n) unfold(x, k, stride, pad) fold(cols, like, k, stride, pad)` |
 | Bytes and files | `bytes(s) read_file(path) write_file(path, data) print_text(data) to_bits(x) from_bits(n)` |
 | Programs and sockets | `arg_count() arg(i) flush() tcp_listen(host, port) tcp_connect(host, port) tcp_port(h) tcp_accept(h, ms) tcp_read(h, max, ms) tcp_write(h, data) tcp_eof(h) tcp_close(h)` |
-| Autodiff ([autodiff.md](autodiff.md)) | `grad(f, x, ...) value_and_grad(f, x, ..., out) hvp(f, x, v, ...) jvp(f, x, v, ...) gradcheck(f, x, ...)` |
+| Autodiff ([autodiff.md](autodiff.md)) | `grad(f, x, ...) value_and_grad(f, x, ..., out) hvp(f, x, v, ...) jvp(f, x, v, ...) gradcheck(f, x, ...) vmap(f, xs, ...)` |
 | SIMD | `vload(t, i) vstore(t, i, v) splat(x) hsum(v)` |
 | Atomics | `atomic_load atomic_store atomic_add atomic_sub atomic_cas` |
 | GPU host | `device_alloc(n) to_device(dev, t) to_host(t, dev)` |

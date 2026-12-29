@@ -1,0 +1,103 @@
+// Data-parallel training over processes or machines with std/dist: every rank computes
+// the gradient on its share of the batch, the ring all-reduce averages the gradients,
+// and every rank takes the same AdamW step. Rank 0 checks that the weights equal those
+// of single-process training on the whole batch.
+//
+//   c2c run examples/data_parallel.c2                     (one process)
+//   c2c run examples/data_parallel.c2 -- 0 2 &            (two processes on this machine:
+//   c2c run examples/data_parallel.c2 -- 1 2                ranks 0 and 1 of 2)
+//   args: rank world [port 29500] [host of the next rank, 127.0.0.1]
+import "std/binary.c2";
+import "std/dist.c2";
+import "std/optim.c2";
+import "std/random.c2";
+
+struct Net {
+    w1: tensor<f32, [?, ?]>,
+    b1: tensor<f32, [?]>,
+    w2: tensor<f32, [?, ?]>,
+}
+
+fn loss(n: &Net, x: &tensor<f32, [?, ?]>, y: &tensor<f32, [?, ?]>) -> f32 {
+    let p = tanh(x @ n.w1 + n.b1) @ n.w2;
+    return sum((p - y) * (p - y));
+}
+
+fn init() -> Net {
+    var r = rng_new(7);
+    return Net { w1: randn(r, 4, 16, 0.5), b1: zeros(16), w2: randn(r, 16, 2, 0.5) };
+}
+
+/// Trains for `steps` steps; this rank uses rows `lo..hi` of each batch of `n` rows.
+fn train(g: &Group, x: &tensor<f32, [?, ?]>, y: &tensor<f32, [?, ?]>, steps: i64) -> Net {
+    var net = init();
+    var w = flatten(net);
+    dist_broadcast(g, w);
+    unflatten(net, w);
+    var opt = adamw(numel(net), 0.02, 0.0);
+    let n = shape(x, 0);
+    let lo = dist_lo(g, n);
+    let hi = dist_hi(g, n);
+    let xs = x[lo..hi, ..];
+    let ys = y[lo..hi, ..];
+    for step in 0..steps {
+        var gr = flatten(grad(loss, net, xs, ys));
+        dist_sum(g, gr);
+        for i in 0..shape(gr, 0) {
+            gr[i] = gr[i] / n as f32;
+        }
+        var p = flatten(net);
+        adamw_step(opt, p, gr);
+        unflatten(net, p);
+    }
+    return net;
+}
+
+var rank = 0;
+var world = 1;
+var port = 29500;
+var host = "127.0.0.1";
+if arg_count() >= 2 {
+    rank = ascii_int(bytes(arg(0)));
+    world = ascii_int(bytes(arg(1)));
+}
+if arg_count() >= 3 {
+    port = ascii_int(bytes(arg(2)));
+}
+if arg_count() >= 4 {
+    host = arg(3);
+}
+var r = rng_new(1);
+let x = randn(r, 96, 4, 1.0);
+let y = tanh(x @ randn(r, 4, 2, 1.0));
+let g = dist_init(host, port, rank, world);
+let steps = 150;
+let net = train(g, x, y, steps);
+let mean_loss = loss(net, x, y) / 96.0;
+if rank == 0 {
+    let solo = train(Group { rank: 0, world: 1, next: -1, prev: -1 }, x, y, steps);
+    let a = flatten(net);
+    let b = flatten(solo);
+    var diff: f32 = 0.0;
+    for i in 0..shape(a, 0) {
+        diff = max(diff, abs(a[i] - b[i]));
+    }
+    print("ranks:", world, "loss below 0.05:", mean_loss < 0.05);
+    print("matches single-process training:", diff < 0.0001);
+}
+var w = flatten(net);
+var w0 = flatten(net);
+dist_broadcast(g, w0);
+var same = true;
+for i in 0..shape(w, 0) {
+    same = same && w[i] == w0[i];
+}
+var ok: tensor<f32, [?]> = full(1.0, 1);
+if !same {
+    ok[0] = 0.0;
+}
+dist_sum(g, ok);
+if rank == 0 {
+    print("all ranks hold identical weights:", ok[0] == world as f32);
+}
+dist_close(g);

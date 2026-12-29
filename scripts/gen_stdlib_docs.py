@@ -45,6 +45,7 @@ MODULES = [
     ("openai", "An OpenAI-compatible server (completions, chat, streaming, JSON mode) with continuous batching."),
     ("flash", "FlashAttention: exact attention in 64 x 64 blocks with an online softmax (no score matrix), grouped-query heads, differentiable."),
     ("sparse", "Sparse CSR matrices: conversion, sparse x dense products, transpose, pruning, differentiable `spmm`."),
+    ("dist", "Multi-process / multi-node data parallelism over TCP: ring all-reduce, broadcast, barrier, sharding."),
 ]
 HEADER = """# Standard library
 

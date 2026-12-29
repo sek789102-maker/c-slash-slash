@@ -123,7 +123,9 @@ impl Gen<'_> {
         self.ret = Some(f.ret_resolved.unwrap_or(Type::VOID));
         self.in_kernel = f.kernel;
         self.depth = 0;
+        self.plan_skip = self.planning(&f.body, f.kernel);
         self.stmts(&f.body);
+        self.plan_skip = None;
         self.ret = None;
         self.in_kernel = false;
         self.indent -= 1;
@@ -135,7 +137,9 @@ impl Gen<'_> {
         self.indent += 1;
         self.line("c2rt::set_args(argc, argv);");
         self.depth = 0;
+        self.plan_skip = self.planning(body, false);
         self.stmts(body);
+        self.plan_skip = None;
         self.line("std::fflush(stdout);");
         self.line("return 0;");
         self.indent -= 1;

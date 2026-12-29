@@ -49,6 +49,26 @@ Not supported inside differentiated functions (each is an error at your code):
 `break`/`continue`, `return` inside a loop, pointers, atomics, `launch`, writes through
 view variables, and the in-place builtins `resize`, `unflatten`, `load`.
 
+## Mapping a function over a batch: `vmap`
+
+`vmap(f, xs, ...)` calls `f` on every slice `xs[i, ...]` along the leading axis (a
+number when `xs` is a vector) and stacks the results, which may be numbers or tensors.
+Arguments after `xs` are passed to every call unchanged. `f` may not take `&mut`
+parameters. The compiler generates the loop as C// source (`__ad_vmap_f`, shown by
+`c2c emit --grad`), so `vmap` composes with `grad`, `hvp` and the interpreter. The calls
+run one after another: `vmap` saves writing the loop, it does not batch the arithmetic
+(for that, write `f` over the batch axis, e.g. `xs @ w`).
+
+```c2
+fn norm(x: &tensor<f32, [?]>) -> f32 { return sqrt(sum(x * x)); }
+fn loss(w: tensor<f32, [?, ?]>, xs: &tensor<f32, [?, ?]>) -> f32 {
+    return sum(vmap(norm, xs @ w));
+}
+let xs: tensor<f32, [?, ?]> = full(1.0, 5, 3);
+let w: tensor<f32, [?, ?]> = full(0.5, 3, 2);
+print(vmap(norm, xs)[0], grad(loss, w, xs)[0, 0]);
+```
+
 ## Custom derivative rules: `@grad(rule)`
 
 For a function the compiler should not differentiate itself (a non-differentiable

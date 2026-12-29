@@ -69,7 +69,7 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
 | `src/parser/`      | Tokens → AST (recursive descent, precedence climbing)                  |
 | `src/sema/`        | Name/type resolution, type checking, ownership (moves), mutability, race checks, return analysis |
 | `src/ir/`          | Tensor-expression IR: lowering from typed AST, kernel fusion          |
-| `src/codegen/`     | Typed AST + fused kernels → C++20 / CUDA source                        |
+| `src/codegen/`     | Typed AST + fused kernels → C++20 / CUDA source; `plan.rs` folds single-use tensor `let`s across statements and frees tensors after their last use (`--no-plan`) |
 | `src/runtime/`     | Header-only C++ runtime embedded in the output (print, f16/bf16, thread pool, tensors, GEMM micro-kernel, NN ops, GPU emulation) |
 | `src/diagnostics.rs` | Error type (message, span, notes, help) and rendering (snippet, caret, colors), `suggest` ("did you mean") |
 
@@ -169,7 +169,7 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
 - Run: `cargo run --release -- run examples/hello.c2`
 - Examples: `hello`, `god_mode` (showcase), `lang_tour` (+ `lib/geometry.c2`), `tensor_ops`, `gpu_saxpy`, `stdlib_tour`,
   `autodiff`, `train_toolkit`, `finetune_align`, `transformer_lm`, `transformer_moe`, `vision_graph`, `mamba_diffusion`,
-  `tiny_llm`, `llm_server` (driven over sockets by `tests/server.rs`);
+  `tiny_llm`, `llm_server` (driven over sockets by `tests/server.rs`), `data_parallel` (ranks run as processes by `tests/dist.rs`);
   benchmarks: `ai_bench`, `transformer_hw_control`. Expected outputs: `tests/expected/`.
 - Tests: unit tests next to each module (`lexer/tests.rs`, `parser/tests.rs`,
   `sema/tests/`, `ir/tests.rs`, `codegen/tests.rs`, `fmt/tests.rs`, `pkg/tests.rs`);

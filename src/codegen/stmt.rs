@@ -7,9 +7,27 @@ use crate::types::{Storage, Type};
 
 impl Gen<'_> {
     pub(super) fn stmts(&mut self, stmts: &[Stmt]) {
-        for s in stmts {
+        let Some(skip) = self.plan_skip.clone() else {
+            stmts.iter().for_each(|s| self.stmt(s));
+            return;
+        };
+        let sigs = &self.sigs;
+        let body = super::plan::fold_lets(stmts.to_vec(), &skip, &|n| !sigs.contains_key(n));
+        let free = super::plan::releases(&body, &skip);
+        for (s, names) in body.iter().zip(free) {
             self.stmt(s);
+            for n in names {
+                self.line(&format!("c2rt::release({});", var_name(&n)));
+            }
         }
+    }
+
+    /// Whether to plan the blocks of a function body (see `plan.rs`).
+    pub(super) fn planning(&self, body: &[Stmt], kernel: bool) -> Option<std::collections::HashSet<String>> {
+        if self.opts.no_plan || self.opts.nan_check || kernel {
+            return None;
+        }
+        super::plan::unsafe_names(body)
     }
 
     fn nested(&mut self, header: &str, body: &[Stmt]) {

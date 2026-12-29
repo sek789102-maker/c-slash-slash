@@ -1,5 +1,5 @@
 //! Typing of the system builtins: program arguments (`arg_count`, `arg`), `flush` (of
-//! printed output, for programs that run for long, like servers) and TCP sockets
+//! printed output, for programs that run for long, like servers), `sleep_ms` and TCP sockets
 //! (`tcp_listen`, `tcp_connect`, `tcp_port`, `tcp_accept`, `tcp_read`, `tcp_write`,
 //! `tcp_eof`, `tcp_close`). Sockets are small integer handles (-1: failure), numbered
 //! the same way by the compiled runtime and the interpreter.
@@ -12,7 +12,7 @@ use crate::token::Span;
 use crate::types::{Dim, Storage, Type};
 
 pub const SYS_BUILTINS: &[&str] =
-    &["arg_count", "arg", "flush", "tcp_listen", "tcp_connect", "tcp_port", "tcp_accept", "tcp_read", "tcp_write", "tcp_eof", "tcp_close"];
+    &["arg_count", "arg", "flush", "sleep_ms", "tcp_listen", "tcp_connect", "tcp_port", "tcp_accept", "tcp_read", "tcp_write", "tcp_eof", "tcp_close"];
 
 /// True if `name` is a socket builtin (the C++ runtime then needs its network section).
 pub fn is_net(name: &str) -> bool {

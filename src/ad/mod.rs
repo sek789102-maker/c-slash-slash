@@ -24,6 +24,7 @@ mod prep;
 pub mod remap;
 mod rev;
 mod tangent;
+mod vmap;
 mod wrap;
 
 use crate::ast::{Expr, ExprKind, FnDecl, Program, Stmt};
@@ -33,6 +34,7 @@ use crate::types::{Kind, Storage, Type};
 use std::collections::{HashMap, HashSet};
 
 pub use crate::sema::AD_BUILTINS;
+pub use vmap::batched;
 
 /// Work items of one generation round.
 #[derive(Debug, Clone, PartialEq)]
@@ -232,10 +234,14 @@ pub fn analyze(program: &mut Program, sources: &mut SourceMap) -> std::result::R
     let mut generated = String::new();
     let mut modules = Vec::new();
     let mut counter = 0;
-    for round in 1..=4 {
-        let reqs = requests(program);
+    for round in 1..=6 {
+        let mut reqs = requests(program);
         if reqs.is_empty() {
             return Ok(generated);
+        }
+        // `vmap` wrappers first: derivatives of code that uses them then see plain calls.
+        if reqs.iter().any(|(k, ..)| k == "vmap") {
+            reqs.retain(|(k, ..)| k == "vmap");
         }
         let mut cx = Ctx::new(program);
         cx.counter = counter;

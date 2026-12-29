@@ -11,6 +11,7 @@ mod items;
 mod kernels;
 mod loops;
 mod model;
+mod plan;
 mod stmt;
 mod sys;
 mod tensor;
@@ -35,6 +36,8 @@ pub struct Options {
     pub line_directives: bool,
     /// Check every stored float for NaN / infinity (`--nan-check`).
     pub nan_check: bool,
+    /// Turn off block planning (`--no-plan`): no folding of tensor `let`s, no early frees.
+    pub no_plan: bool,
 }
 
 /// Signature information codegen needs at call sites.
@@ -59,6 +62,23 @@ struct Gen<'a> {
     depth: usize,
     /// Destination of the compound tensor assignment being generated (`x` in `x += y`).
     self_leaf: Option<String>,
+    /// Names block planning must not touch in the current function (`None`: no planning).
+    plan_skip: Option<std::collections::HashSet<String>>,
+}
+
+/// The program as code generation plans it: single-use tensor `let`s folded into their
+/// consumers (see `plan.rs`).
+pub fn fold_program(program: &mut Program) {
+    let user: std::collections::HashSet<String> = program.fns.iter().map(|f| f.name.clone()).chain(program.externs.iter().map(|e| e.name.clone())).collect();
+    let builtin = |n: &str| !user.contains(n);
+    for f in program.fns.iter_mut().filter(|f| !f.kernel) {
+        if let Some(skip) = plan::unsafe_names(&f.body) {
+            f.body = plan::fold_all(std::mem::take(&mut f.body), &skip, &builtin);
+        }
+    }
+    if let Some(skip) = plan::unsafe_names(&program.main) {
+        program.main = plan::fold_all(std::mem::take(&mut program.main), &skip, &builtin);
+    }
 }
 
 pub fn generate(program: &Program, sources: &SourceMap, opts: &Options) -> String {
@@ -74,6 +94,7 @@ pub fn generate(program: &Program, sources: &SourceMap, opts: &Options) -> Strin
         in_kernel: false,
         depth: 0,
         self_leaf: None,
+        plan_skip: None,
     };
     g.program(program);
     g.out

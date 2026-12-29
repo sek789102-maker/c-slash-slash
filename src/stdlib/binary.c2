@@ -105,6 +105,21 @@ fn bytes_slice(b: &tensor<u8, [?]>, from: i64, to: i64) -> tensor<u8, [?]> {
     return out;
 }
 
+/// The decimal number in `t`, or -1.
+fn ascii_int(t: &tensor<u8, [?]>) -> i64 {
+    var v: i64 = 0;
+    if shape(t, 0) == 0 {
+        return -1;
+    }
+    for i in 0..shape(t, 0) {
+        if t[i] < 48 || t[i] > 57 {
+            return -1;
+        }
+        v = v * 10 + (t[i] - 48) as i64;
+    }
+    return v;
+}
+
 /// A growable byte buffer: `data[0..len]` is the content.
 struct Buf {
     data: tensor<u8, [?]>,
