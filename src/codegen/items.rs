@@ -61,7 +61,11 @@ impl Gen<'_> {
                 self.function(f);
             }
         }
-        self.main(&p.main);
+        if self.opts.lib {
+            self.exports(p);
+        } else {
+            self.main(&p.main);
+        }
         if self.opts.profile {
             let names: Vec<String> = self.prof.iter().map(|n| c_string(n)).collect();
             self.line(&format!("extern const char* const c2_prof_names[] = {{{}}};", names.join(", ")));

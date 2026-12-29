@@ -12,6 +12,7 @@ mod kernels;
 mod loops;
 mod model;
 mod plan;
+mod export;
 pub mod shader;
 mod stmt;
 mod sys;
@@ -43,6 +44,8 @@ pub struct Options {
     pub no_plan: bool,
     /// Time every function and tensor statement (`--profile`).
     pub profile: bool,
+    /// Build a library (`--lib`): no `main`; C wrappers for every `@export fn`.
+    pub lib: bool,
 }
 
 /// Where `@kernel` functions run.

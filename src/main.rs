@@ -42,6 +42,8 @@ OPTIONS:
     --no-plan          Keep every tensor `let` (no cross-statement fusion, no early frees)
     --profile          Report time per function and tensor statement at exit (also interp);
                        C2_TRACE=trace.json writes a Chrome / Perfetto trace
+    --lib              (build) A shared library of the `@export fn`s, with a C header
+    --python           (build) --lib, plus a Python module (ctypes + numpy) next to it
     --keep-cpp         Keep the generated .cpp next to the executable
     -h, --help         Show this help
     -V, --version      Show the compiler version
@@ -91,6 +93,8 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             "--nan-check" => opts.codegen.nan_check = true,
             "--no-plan" => opts.codegen.no_plan = true,
             "--profile" => opts.codegen.profile = true,
+            "--lib" => opts.codegen.lib = true,
+            "--python" => (opts.codegen.lib, opts.python) = (true, true),
             "--openmp" => opts.openmp = true,
             "--ir" => ir = true,
             "--grad" => grad = true,
@@ -159,10 +163,21 @@ pub(crate) fn report(msg: &str) -> i32 {
 }
 
 fn cmd_build(cli: &Cli) -> i32 {
-    let output = cli.output.clone().unwrap_or_else(|| cli.input.with_extension(std::env::consts::EXE_EXTENSION));
-    match driver::build_file(&cli.input, &output, &cli.opts) {
-        Ok(backend) => {
+    let output = cli.output.clone().unwrap_or_else(|| match cli.opts.codegen.lib {
+        true => c2c::bindings::default_library(&cli.input),
+        false => cli.input.with_extension(std::env::consts::EXE_EXTENSION),
+    });
+    let built = driver::build_file(&cli.input, &output, &cli.opts);
+    let extra = match &built {
+        Ok(_) if cli.opts.codegen.lib => c2c::bindings::write_companions(&cli.input, &output, cli.opts.python),
+        _ => Ok(Vec::new()),
+    };
+    match built.and_then(|b| extra.map(|e| (b, e))) {
+        Ok((backend, extra)) => {
             println!("c2c: built {} (parallel backend: {backend})", output.display());
+            for f in extra {
+                println!("c2c: wrote {}", f.display());
+            }
             0
         }
         Err(e) => report(&e),

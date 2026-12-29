@@ -1,0 +1,84 @@
+// Fast functions for Python. `c2c build --python examples/python_ext.c2` writes
+// libpython_ext.so (python_ext.dll on Windows, libpython_ext.dylib on macOS), the C
+// header python_ext.h and the module python_ext.py next to it:
+//
+//     import numpy as np, python_ext
+//     y = python_ext.mlp(x, w1, b1, w2, b2)      # numpy arrays in, numpy array out
+//
+// Run as a program (`c2c run`), the statements at the end try the functions; a library
+// leaves them out.
+
+/// A two-layer perceptron: gelu(x @ w1 + b1) @ w2 + b2.
+@export fn mlp(x: &tensor<f32, [?, ?]>, w1: &tensor<f32, [?, ?]>, b1: &tensor<f32, [?]>, w2: &tensor<f32, [?, ?]>, b2: &tensor<f32, [?]>) -> tensor<f32, [?, ?]> {
+    return gelu(x @ w1 + b1) @ w2 + b2;
+}
+
+/// Softmax of every row, in place.
+@export fn softmax_rows(x: &mut tensor<f32, [?, ?]>) {
+    let cols = shape(x, 1);
+    parallel for i in 0..shape(x, 0) {
+        var top = x[i, 0];
+        for j in 1..cols {
+            top = max(top, x[i, j]);
+        }
+        var total: f32 = 0.0;
+        for j in 0..cols {
+            x[i, j] = exp(x[i, j] - top);
+            total += x[i, j];
+        }
+        for j in 0..cols {
+            x[i, j] = x[i, j] / total;
+        }
+    }
+}
+
+/// Squared distances between every row of `a` and every row of `b`.
+@export fn sqdist(a: &tensor<f32, [?, ?]>, b: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    let n = shape(a, 0);
+    let m = shape(b, 0);
+    let dim = shape(a, 1);
+    var d: tensor<f32, [?, ?]> = zeros(n, m);
+    parallel for i in 0..n {
+        for j in 0..m {
+            var s: f32 = 0.0;
+            for k in 0..dim {
+                let t = a[i, k] - b[j, k];
+                s += t * t;
+            }
+            d[i, j] = s;
+        }
+    }
+    return d;
+}
+
+/// How many primes are below `n` (a sieve; loops like this are where Python is slow).
+@export fn count_primes(n: i64) -> i64 {
+    var composite: tensor<u8, [?]> = zeros(max(n, 2));
+    var count: i64 = 0;
+    for i in 2..n {
+        if composite[i] == 0 {
+            count += 1;
+            var j = i * i;
+            while j < n {
+                composite[j] = 1;
+                j += i;
+            }
+        }
+    }
+    return count;
+}
+
+let x: tensor<f32, [?, ?]> = full(0.5, 4, 3);
+let w1: tensor<f32, [?, ?]> = full(0.25, 3, 8);
+let b1: tensor<f32, [?]> = full(0.1, 8);
+let w2: tensor<f32, [?, ?]> = full(-0.5, 8, 2);
+let b2: tensor<f32, [?]> = full(1.0, 2);
+let y = mlp(x, w1, b1, w2, b2);
+print("mlp:", shape(y, 0), "x", shape(y, 1), "first", round(y[0, 0] * 1000.0) / 1000.0);
+var p: tensor<f32, [?, ?]> = full(1.0, 2, 4);
+p[0, 3] = 3.0;
+softmax_rows(p);
+print("softmax rows sum to 1:", abs(sum(p) - 2.0) < 0.00001, "| largest", round(p[0, 3] * 1000.0) / 1000.0);
+let d = sqdist(x, full(1.5, 2, 3));
+print("squared distance:", d[1, 1]);
+print("primes below 1000000:", count_primes(1000000));

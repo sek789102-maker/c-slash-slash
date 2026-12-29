@@ -68,6 +68,8 @@ print("multiples of 7:", regs[0]);
   or emitted as Metal for Apple; `std/gpu` has matmul, RMSNorm, softmax, RoPE and more as
   kernels. CI runs Vulkan programs on a software driver and compiles CUDA / HIP to
   machine code; no real GPU has run them yet ([docs/gpu.md](docs/gpu.md)).
+- **Python and C:** `@export fn` + `c2c build --python` gives a numpy-friendly Python
+  module (and a C header) for the functions ([docs/python.md](docs/python.md)).
 - **Developer experience:** errors with source snippets, notes and "did you mean"
   suggestions; `c2c fmt` formatter; `c2c check`; `c2c interp` (built-in interpreter,
   no C++ compiler needed); an Android app; packages (`c2.toml`, path and git

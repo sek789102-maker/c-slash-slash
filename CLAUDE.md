@@ -69,13 +69,14 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
 | `src/parser/`      | Tokens → AST (recursive descent, precedence climbing)                  |
 | `src/sema/`        | Name/type resolution, type checking, ownership (moves), mutability, race checks, return analysis |
 | `src/ir/`          | Tensor-expression IR: lowering from typed AST, kernel fusion          |
+| `src/bindings.rs`  | `@export fn` ABI shared by `codegen/export.rs` (C wrappers of `--lib` builds), the C header and the Python (ctypes + numpy) module of `--python` |
 | `src/gpubuild.rs`  | GPU targets of the build: SPIR-V via glslangValidator, CUDA / HIP compiler selection (nvcc / hipcc or clang) |
 | `src/codegen/`     | Typed AST + fused kernels → C++20 / CUDA / HIP source; `shader.rs` translates `@kernel`s to GLSL (Vulkan) and Metal; `plan.rs` folds single-use tensor `let`s across statements and frees tensors after their last use (`--no-plan`) |
-| `src/runtime/`     | Header-only C++ runtime embedded in the output (print, f16/bf16, thread pool, tensors, caching allocator, GEMM micro-kernel + self-tuning, NN ops, GPU emulation, CUDA / HIP layer, Vulkan runtime) |
+| `src/runtime/`     | Header-only C++ runtime embedded in the output (print, f16/bf16, thread pool, tensors, caching allocator, GEMM micro-kernel + self-tuning, NN ops, GPU emulation, CUDA / HIP layer, Vulkan runtime, `--profile` timers) |
 | `src/diagnostics.rs` | Error type (message, span, notes, help) and rendering (snippet, caret, colors), `suggest` ("did you mean") |
 
 ### Language surface (v0.3)
-- **Items:** `fn`, `inline fn`, `@kernel fn`, `struct`, `const`, `import "file.c2";`
+- **Items:** `fn`, `inline fn`, `@kernel fn`, `@export fn`, `struct`, `const`, `import "file.c2";`
   (also `import "std/x.c2"` and `import "dependency"`),
   `extern "C" fn name(...) -> T;`. Top-level statements of the main file form `main`.
 - **Statements:** `let`/`var`, assignment (`= += -= *= /= %= &= |= ^= <<= >>=`),

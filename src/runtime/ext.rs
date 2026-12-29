@@ -346,10 +346,9 @@ C2_HD inline double gelu_grad(double v) noexcept {
 
 // ---- --nan-check: every stored float is checked where it is written ----
 [[noreturn, gnu::cold]] inline void nan_fail(const char* file, int line, const char* what, i64 at, bool many) noexcept {
-    std::fflush(stdout);
-    if (many) std::fprintf(stderr, "%s:%d: runtime error: NaN or infinity in %s (element %lld)\n", file, line, what, static_cast<long long>(at));
-    else std::fprintf(stderr, "%s:%d: runtime error: NaN or infinity in %s\n", file, line, what);
-    std::exit(101);
+    if (many) std::snprintf(lib_error, sizeof lib_error, "%s:%d: runtime error: NaN or infinity in %s (element %lld)\n", file, line, what, static_cast<long long>(at));
+    else std::snprintf(lib_error, sizeof lib_error, "%s:%d: runtime error: NaN or infinity in %s\n", file, line, what);
+    die(101);
 }
 template <class X>
 inline void nan_check(X&& x, const char* file, int line, const char* what) noexcept {

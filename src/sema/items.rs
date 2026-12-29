@@ -118,6 +118,9 @@ impl Sema {
             if self.is_pinned(t) {
                 return err("atomics must be passed by reference (`&atomic<T>`)", p.span);
             }
+            if f.export {
+                crate::bindings::arg(t).or_else(|m| err(m, p.span))?;
+            }
             p.resolved = Some(t);
             params.push(t);
         }
@@ -127,6 +130,9 @@ impl Sema {
         }
         if ret.as_tensor().is_some_and(|(_, _, st)| st == crate::types::Storage::View) || self.is_pinned(ret) {
             return err(format!("functions cannot return `{ret}`"), f.span);
+        }
+        if f.export {
+            crate::bindings::ret(ret).or_else(|m| err(m, f.span))?;
         }
         f.ret_resolved = Some(ret);
         Ok(FnSig { params, ret, kernel: f.kernel, is_extern: false })

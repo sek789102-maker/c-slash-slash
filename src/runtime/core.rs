@@ -11,6 +11,7 @@ pub const CORE: &str = r#"
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <csetjmp>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -113,18 +114,26 @@ inline void put_ptr(const volatile void* p) noexcept {
     write(b, static_cast<std::size_t>(r.ptr - b));
 }
 
-[[noreturn, gnu::cold]] inline void fail(const char* file, int line, const char* msg, long long a = 0, long long b = 0) noexcept {
+/// Runtime errors: the message goes to `lib_error`; a library export (`--lib`) on this
+/// thread catches it with `lib_trap`, a program prints it and exits with `code`.
+thread_local inline char lib_error[512] = {};
+thread_local inline std::jmp_buf* lib_trap = nullptr;
+[[noreturn, gnu::cold]] inline void die(int code) noexcept {
+    if (lib_trap) std::longjmp(*lib_trap, 1);
     std::fflush(stdout);
-    std::fprintf(stderr, "%s:%d: runtime error: %s (%lld vs %lld)\n", file, line, msg, a, b);
-    std::exit(101);
+    std::fputs(lib_error, stderr);
+    std::exit(code);
+}
+[[noreturn, gnu::cold]] inline void fail(const char* file, int line, const char* msg, long long a = 0, long long b = 0) noexcept {
+    std::snprintf(lib_error, sizeof lib_error, "%s:%d: runtime error: %s (%lld vs %lld)\n", file, line, msg, a, b);
+    die(101);
 }
 /// `--debug` bounds check: returns `i` or aborts with the .c2 location.
 template <class I>
 [[gnu::always_inline]] inline I check_index(I i, long long n, const char* file, int line) noexcept {
     if (static_cast<long long>(i) < 0 || static_cast<long long>(i) >= n) [[unlikely]] {
-        std::fflush(stdout);
-        std::fprintf(stderr, "%s:%d: runtime error: index %lld is out of bounds for size %lld\n", file, line, static_cast<long long>(i), n);
-        std::exit(101);
+        std::snprintf(lib_error, sizeof lib_error, "%s:%d: runtime error: index %lld is out of bounds for size %lld\n", file, line, static_cast<long long>(i), n);
+        die(101);
     }
     return i;
 }

@@ -25,7 +25,7 @@ syn match   c2Number      "\<0[bB][01_]\+\>"
 syn match   c2Float       "\<\d[0-9_]*\.\d[0-9_]*\([eE][+-]\=\d\+\)\=\>"
 syn match   c2Float       "\<\d[0-9_]*[eE][+-]\=\d\+\>"
 syn match   c2Operator    "->\|\.\.\|[-+*/%&|^~!<>=?@]"
-syn match   c2Attribute   "@\s*\(kernel\|grad\|checkpoint\)\>"   " after c2Operator so it wins at `@`
+syn match   c2Attribute   "@\s*\(kernel\|grad\|checkpoint\|export\)\>"   " after c2Operator so it wins at `@`
 syn match   c2Escape      "\\[ntr0\"\\]" contained
 syn region  c2String      start=+"+ skip=+\\"+ end=+"+ contains=c2Escape
 syn keyword c2Todo        TODO FIXME XXX NOTE contained

@@ -3,8 +3,9 @@
 //! Constraints: no exceptions, no RTTI, no iostreams; heap memory only for objects the
 //! program owns (dynamic tensors, device buffers, the thread pool's workers).
 //! Sections: `core` (print, half floats, checks, hardware simulation), `pool` (persistent
-//! thread pool), `tensor` (storage, views, slicing, I/O), `gemm`, `nn`, `model` (einsum, gather / scatter, patches), `ext`, `gpu`, `vulkan` (also the HIP header).
+//! thread pool), `alloc` (caching allocator), `tensor` (storage, views, slicing, I/O), `gemm`, `nn`, `model` (einsum, gather / scatter, patches), `ext`, `gpu`, `vulkan` (also the HIP header).
 
+mod alloc;
 mod core;
 mod ext;
 mod gemm;
@@ -27,6 +28,7 @@ pub fn prelude(gpu: crate::codegen::Gpu) -> String {
     s.push_str("// ---- C// runtime prelude (v0.3) ----\n");
     s.push_str(core::CORE);
     s.push_str(pool::POOL);
+    s.push_str(alloc::ALLOC);
     s.push_str(tensor::TENSOR);
     s.push_str(gemm::GEMM);
     s.push_str(nn::NN);

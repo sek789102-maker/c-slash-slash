@@ -7,6 +7,7 @@
 
 pub mod ad;
 pub mod ast;
+pub mod bindings;
 pub mod codegen;
 pub mod diagnostics;
 pub mod driver;

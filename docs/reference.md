@@ -82,10 +82,17 @@ fn sq_rule(x: f32, g: f32, dx: &mut f32) { dx += 2.0 * x * g; }
     return tanh(x) * x;
 }
 
+@export fn twice(x: &tensor<f32, [?]>) -> tensor<f32, [?]> {  // callable from Python / C
+    return x * 2.0;
+}
+
 extern "C" fn labs(x: i64) -> i64;    // C function (link libraries with -l)
 
-print(add(LIMIT, 1), sq(3.0), labs(-4), grad(sq2, 1.5), block(1.0));
+print(add(LIMIT, 1), sq(3.0), labs(-4), grad(sq2, 1.5), block(1.0), sum(twice(full(1.0, 3))));
 ```
+
+`@export` functions go into libraries built with `c2c build --lib` / `--python`
+([python.md](python.md)); in programs they are ordinary functions.
 
 `import "path.c2";` loads declarations from another file (relative path, package
 dependency or `std/...`, see [packages.md](packages.md)). Imported files contain only

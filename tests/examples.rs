@@ -150,3 +150,8 @@ fn cuda_emission_is_valid_cuda() {
 fn data_parallel_single_process() {
     check("data_parallel", &[]);
 }
+
+#[test]
+fn python_ext_exports_run_as_a_program() {
+    check("python_ext", &[]);
+}

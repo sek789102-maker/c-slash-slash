@@ -32,6 +32,8 @@ Words after `--` are the program's arguments (`arg_count()`, `arg(i)`):
 | `--keep-cpp` | Keep the generated C++ next to the executable |
 | `--nan-check` | Stop at the first NaN or infinity a declaration or assignment stores, with its `.c2` line (also `c2c interp --nan-check`) |
 | `--profile` | Time every function and tensor statement; report at exit (also `c2c interp --profile`, functions only); see [performance.md](performance.md#profiling) |
+| `--lib` | (`build`) A shared library of the `@export fn`s plus a C header; see [python.md](python.md) |
+| `--python` | (`build`) `--lib`, plus a Python module (ctypes + numpy) next to the library |
 | `--no-plan` | Keep every tensor `let` and free tensors at the end of their scope (no cross-statement fusion, no early frees; see [performance.md](performance.md)) |
 | `--ir` | (`emit`) print the kernel-fusion plan instead of C++ |
 | `--grad` | (`emit`) print the derivative functions generated for `grad`, `hvp`, ... ([autodiff.md](autodiff.md)) |

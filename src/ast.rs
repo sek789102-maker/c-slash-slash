@@ -235,6 +235,8 @@ pub struct FnDecl {
     pub grad_rule: Option<(String, Span)>,
     /// `@checkpoint fn` — recomputed in the reverse sweep instead of taped.
     pub checkpoint: bool,
+    /// `@export fn` — callable from C and Python in a library built with `--lib`.
+    pub export: bool,
     pub span: Span,
 }
 

@@ -110,6 +110,13 @@
   (bit-identical on every rank), broadcast, barrier, sharding;
   `examples/data_parallel.c2` checks that N ranks train exactly like one process.
 
+### Tooling
+- Python and C bindings: `@export fn` plus `c2c build --python file.c2` writes a shared
+  library, a C header and a ctypes + numpy module. Tensors cross as numpy arrays (strided
+  views without copies, `&mut` tensors changed in place), runtime errors become
+  `RuntimeError` with the `.c2` line. `--lib` builds only the library and header.
+- `--profile`: see Speed.
+
 ### Language and runtime
 - Fixed: CUDA kernels calling `relu`, `gelu`, `sigmoid`, `min`, `max`, `abs`, `step` or
   `sign` did not compile (the runtime helpers were host-only).

@@ -34,6 +34,7 @@ pub const EXAMPLES: &[(&str, &str)] = &[
     ("tiny_llm.c2", include_str!("../examples/tiny_llm.c2")),
     ("llm_server.c2", include_str!("../examples/llm_server.c2")),
     ("data_parallel.c2", include_str!("../examples/data_parallel.c2")),
+    ("python_ext.c2", include_str!("../examples/python_ext.c2")),
 ];
 
 /// Files the examples import (`import "lib/geometry.c2";`).
@@ -177,6 +178,10 @@ pub unsafe extern "system" fn Java_dev_c2lang_app_Native_version(env: Env, _clas
 mod tests {
     use super::*;
 
+    /// `run` shares one live-output buffer (the app runs one program at a time), so the
+    /// tests that call it take turns.
+    static RUNS: Mutex<()> = Mutex::new(());
+
 /// Bundled examples this test leaves out: `tiny_llm` trains for minutes in a
 /// debug build (tests/examples.rs runs it compiled; its interpreted output is checked
 /// by hand with a release build) and `llm_server` serves until stopped (tests/server.rs
@@ -185,6 +190,7 @@ const LONG_RUNNING: &[&str] = &["tiny_llm.c2", "llm_server.c2"];
 
     #[test]
     fn bundled_examples_run_like_the_compiled_programs() {
+        let _turn = RUNS.lock().unwrap_or_else(|e| e.into_inner());
         for (name, src) in EXAMPLES.iter().filter(|(n, _)| !LONG_RUNNING.contains(n)) {
             let out = run(src, "");
             let (code, rest) = out.split_once('\n').unwrap();
@@ -202,6 +208,7 @@ const LONG_RUNNING: &[&str] = &["tiny_llm.c2", "llm_server.c2"];
     fn format_and_errors() {
         assert_eq!(format("let x=1;\n"), "1let x = 1;\n");
         assert!(format("let s = \"open;\n").starts_with('0'));
+        let _turn = RUNS.lock().unwrap_or_else(|e| e.into_inner());
         let out = run("print(1 / 0);\n", "");
         assert!(out.starts_with("101\n0\n") && out.contains("division by zero"), "{out}");
         assert!(examples().starts_with("hello.c2\0"));

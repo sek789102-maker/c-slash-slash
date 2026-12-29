@@ -24,6 +24,8 @@ pub struct BuildOptions {
     pub libs: Vec<String>,
     /// GPU architecture for `--target cuda` / `hip` (`sm_80`, `gfx90a`, ...).
     pub gpu_arch: Option<String>,
+    /// With `codegen.lib`: also write a Python module.
+    pub python: bool,
     pub codegen: Options,
 }
 
@@ -264,6 +266,9 @@ pub fn build_file(input: &Path, output: &Path, opts: &BuildOptions) -> Result<&'
     if gpu == Gpu::Metal {
         return Err("error: Metal programs are built on macOS with Xcode; `c2c emit --target metal file.c2` prints the kernels".into());
     }
+    if opts.codegen.lib && (gpu != Gpu::Emulated || opts.codegen.profile) {
+        return Err("error: libraries (`--lib`, `--python`) are built for the CPU target, without `--profile`".into());
+    }
     let code = compile_to_cpp(input, &opts.codegen)?;
     let net = code.contains("c2rt::tcp_");
     let device = gpu.cuda_like();
@@ -300,16 +305,23 @@ pub fn build_file(input: &Path, output: &Path, opts: &BuildOptions) -> Result<&'
         if backend == "OpenMP" {
             cmd.arg("-fopenmp");
         }
+        if opts.codegen.lib {
+            cmd.args(["-shared", "-fvisibility=hidden"]);
+            if !(cfg!(windows) || cxx.contains("mingw")) {
+                cmd.arg("-fPIC");
+            }
+        }
         cmd.arg(&src_path).arg("-o").arg(output);
         if gpu == Gpu::Vulkan {
-            cmd.arg(if cfg!(windows) { "-lvulkan-1" } else { "-lvulkan" });
+            cmd.arg(if cfg!(windows) || cxx.contains("mingw") { "-lvulkan-1" } else { "-lvulkan" });
         }
         (cmd, cxx, if gpu == Gpu::Vulkan { "Vulkan" } else { backend })
     };
     for lib in &opts.libs {
         cmd.arg(format!("-l{lib}"));
     }
-    if cfg!(windows) && !device && net {
+    let windows = cfg!(windows) || cxx.contains("mingw");
+    if windows && !device && net {
         cmd.arg("-lws2_32");
     }
     let result = cmd.output();
