@@ -39,6 +39,12 @@ inline const int c2_binary_stdout = (_setmode(_fileno(stdout), _O_BINARY), 0);
 #else
 #define C2_PAUSE() ((void)0)
 #endif
+// Scalar helpers that kernels call are compiled for the GPU too under CUDA / HIP.
+#if defined(__CUDACC__) || defined(__HIP__)
+#define C2_HD __host__ __device__
+#else
+#define C2_HD
+#endif
 
 namespace c2rt {
 using f16 = _Float16;
@@ -130,7 +136,7 @@ inline double now() noexcept {
 
 /// Vectorizable exp(x) for f32: 2^n * p(f) with a degree-6 polynomial, max relative
 /// error ~2e-7 (inputs clamped to [-87, 88]). Used by activations and softmax.
-[[gnu::always_inline]] inline float fast_exp(float x) noexcept {
+[[gnu::always_inline]] C2_HD inline float fast_exp(float x) noexcept {
     x = x < -87.0f ? -87.0f : (x > 88.0f ? 88.0f : x);
     const float t = x * 1.4426950408889634f;
     const float fi = __builtin_floorf(t + 0.5f);
@@ -145,24 +151,24 @@ inline double now() noexcept {
     const std::int32_t bits = (static_cast<std::int32_t>(fi) + 127) << 23;
     return p * __builtin_bit_cast(float, bits);
 }
-[[gnu::always_inline]] inline float fast_tanh(float x) noexcept { return 1.0f - 2.0f / (fast_exp(2.0f * x) + 1.0f); }
+[[gnu::always_inline]] C2_HD inline float fast_tanh(float x) noexcept { return 1.0f - 2.0f / (fast_exp(2.0f * x) + 1.0f); }
 
 // Scalar activations (halves are computed in f32).
-template <class T> inline T relu(T x) noexcept { return x > T(0) ? x : T(0); }
-template <class T> inline T sigmoid(T x) noexcept { return T(1.0f / (1.0f + fast_exp(-static_cast<float>(x)))); }
-inline double sigmoid(double x) noexcept { return 1.0 / (1.0 + std::exp(-x)); }
-template <class T> inline T gelu(T x) noexcept {
+template <class T> C2_HD inline T relu(T x) noexcept { return x > T(0) ? x : T(0); }
+template <class T> C2_HD inline T sigmoid(T x) noexcept { return T(1.0f / (1.0f + fast_exp(-static_cast<float>(x)))); }
+C2_HD inline double sigmoid(double x) noexcept { return 1.0 / (1.0 + std::exp(-x)); }
+template <class T> C2_HD inline T gelu(T x) noexcept {
     const float v = static_cast<float>(x);
     return T(0.5f * v * (1.0f + fast_tanh(0.7978845608f * (v + 0.044715f * v * v * v))));
 }
-inline double gelu(double v) noexcept { return 0.5 * v * (1.0 + std::tanh(0.7978845608028654 * (v + 0.044715 * v * v * v))); }
+C2_HD inline double gelu(double v) noexcept { return 0.5 * v * (1.0 + std::tanh(0.7978845608028654 * (v + 0.044715 * v * v * v))); }
 
-template <class T> inline T abs_v(T x) noexcept {
+template <class T> C2_HD inline T abs_v(T x) noexcept {
     if constexpr (std::is_integral_v<T>) return x < T(0) ? T(-x) : x;
     else return std::signbit(static_cast<float>(x)) ? T(-x) : x;  // abs(-0.0) == 0.0
 }
-template <class T> inline T min_v(T a, T b) noexcept { return b < a ? b : a; }
-template <class T> inline T max_v(T a, T b) noexcept { return a < b ? b : a; }
+template <class T> C2_HD inline T min_v(T a, T b) noexcept { return b < a ? b : a; }
+template <class T> C2_HD inline T max_v(T a, T b) noexcept { return a < b ? b : a; }
 template <class T>
 inline bool cas(std::atomic<T>& a, T expected, T desired) noexcept { return a.compare_exchange_strong(expected, desired); }
 

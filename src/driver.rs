@@ -22,6 +22,8 @@ pub struct BuildOptions {
     pub openmp: bool,
     /// Extra libraries to link (`-l name`).
     pub libs: Vec<String>,
+    /// GPU architecture for `--target cuda` / `hip` (`sm_80`, `gfx90a`, ...).
+    pub gpu_arch: Option<String>,
     pub codegen: Options,
 }
 
@@ -97,7 +99,19 @@ pub fn merge(modules: Vec<Module>) -> Program {
 pub fn compile_to_cpp(input: &Path, opts: &Options) -> Result<String, String> {
     let (mut program, mut sources) = load(input)?;
     crate::ad::analyze(&mut program, &mut sources).map_err(|e| e.render(&sources))?;
+    if opts.gpu == codegen::Gpu::Vulkan {
+        let mut o = opts.clone();
+        o.spirv = crate::gpubuild::spirv(&program, &sources)?;
+        return Ok(codegen::generate(&program, &sources, &o));
+    }
     Ok(codegen::generate(&program, &sources, opts))
+}
+
+/// The kernels as Vulkan GLSL or Metal shaders (`c2c emit --target vulkan|metal`).
+pub fn describe_shaders(input: &Path, gpu: codegen::Gpu) -> Result<String, String> {
+    let (mut program, mut sources) = load(input)?;
+    crate::ad::analyze(&mut program, &mut sources).map_err(|e| e.render(&sources))?;
+    crate::gpubuild::describe(&program, &sources, gpu)
 }
 
 /// The derivative functions generated for `grad`, `hvp`, ... (`c2c emit --grad`).
@@ -245,32 +259,39 @@ pub fn supports_openmp(cxx: &str) -> bool {
 /// Compiles a `.c2` program to a native executable; returns a description of the
 /// parallel backend used.
 pub fn build_file(input: &Path, output: &Path, opts: &BuildOptions) -> Result<&'static str, String> {
+    use codegen::Gpu;
+    let gpu = opts.codegen.gpu;
+    if gpu == Gpu::Metal {
+        return Err("error: Metal programs are built on macOS with Xcode; `c2c emit --target metal file.c2` prints the kernels".into());
+    }
     let code = compile_to_cpp(input, &opts.codegen)?;
     let net = code.contains("c2rt::tcp_");
-    let cuda = opts.codegen.cuda;
-    let ext = if cuda { "cu" } else { "cpp" };
-    let src_path = if opts.keep_cpp || cuda { output.with_extension(ext) } else { temp_path(output, ext) };
+    let device = gpu.cuda_like();
+    let ext = match gpu {
+        Gpu::Cuda => "cu",
+        Gpu::Hip => "hip",
+        _ => "cpp",
+    };
+    let src_path = if opts.keep_cpp || device { output.with_extension(ext) } else { temp_path(output, ext) };
     std::fs::write(&src_path, code).map_err(|e| format!("error: cannot write `{}`: {e}", src_path.display()))?;
     let explicit = opts.cxx.clone().or_else(|| std::env::var("CXX").ok().filter(|c| !c.trim().is_empty()));
-    let (cxx, backend) = if cuda {
-        ("nvcc".to_string(), "CUDA")
-    } else if opts.openmp {
-        let candidates = match &explicit {
-            Some(c) => vec![c.clone()],
-            None if cfg!(windows) => vec!["g++".to_string(), "clang++".to_string()],
-            None => vec!["clang++".to_string(), "g++".to_string()],
+    let (mut cmd, cxx, backend) = if device {
+        crate::gpubuild::device_command(gpu, opts.gpu_arch.as_deref(), &src_path, output)?
+    } else {
+        let (cxx, backend) = if opts.openmp {
+            let candidates = match &explicit {
+                Some(c) => vec![c.clone()],
+                None if cfg!(windows) => vec!["g++".to_string(), "clang++".to_string()],
+                None => vec!["clang++".to_string(), "g++".to_string()],
+            };
+            match candidates.into_iter().find(|c| supports_openmp(c)) {
+                Some(c) => (c, "OpenMP"),
+                None => (find_cxx(explicit.as_deref())?, "thread pool (OpenMP unavailable)"),
+            }
+        } else {
+            (find_cxx(explicit.as_deref())?, "thread pool")
         };
-        match candidates.into_iter().find(|c| supports_openmp(c)) {
-            Some(c) => (c, "OpenMP"),
-            None => (find_cxx(explicit.as_deref())?, "thread pool (OpenMP unavailable)"),
-        }
-    } else {
-        (find_cxx(explicit.as_deref())?, "thread pool")
-    };
-    let mut cmd = Command::new(&cxx);
-    if cuda {
-        cmd.args(["-std=c++20", "-O3", "-x", "cu", "--expt-relaxed-constexpr", "-Xcompiler", "-pthread"]);
-    } else {
+        let mut cmd = Command::new(&cxx);
         cmd.args(cxx_flags(opts.codegen.debug));
         if !opts.portable {
             cmd.args(native_flag(&cxx));
@@ -279,25 +300,27 @@ pub fn build_file(input: &Path, output: &Path, opts: &BuildOptions) -> Result<&'
         if backend == "OpenMP" {
             cmd.arg("-fopenmp");
         }
-    }
-    cmd.arg(&src_path).arg("-o").arg(output);
+        cmd.arg(&src_path).arg("-o").arg(output);
+        if gpu == Gpu::Vulkan {
+            cmd.arg(if cfg!(windows) { "-lvulkan-1" } else { "-lvulkan" });
+        }
+        (cmd, cxx, if gpu == Gpu::Vulkan { "Vulkan" } else { backend })
+    };
     for lib in &opts.libs {
         cmd.arg(format!("-l{lib}"));
     }
-    if cfg!(windows) && !cuda && net {
+    if cfg!(windows) && !device && net {
         cmd.arg("-lws2_32");
     }
     let result = cmd.output();
-    if !opts.keep_cpp && !cuda {
+    if !opts.keep_cpp && !device {
         let _ = std::fs::remove_file(&src_path);
     }
-    let out = result.map_err(|e| {
-        let hint = if cuda { " (install the CUDA toolkit, or use `c2c emit --target cuda`)" } else { "" };
-        format!("error: failed to run `{cxx}`: {e}{hint}")
-    })?;
+    let out = result.map_err(|e| format!("error: failed to run `{cxx}`: {e}"))?;
     if !out.status.success() {
+        let what = if device || gpu == Gpu::Vulkan { "GPU toolchain" } else { "C++ backend" };
         return Err(format!(
-            "error: C++ backend (`{cxx}`) failed — this is a c2c bug, please report it\n{}",
+            "error: {what} (`{cxx}`) failed — if the toolchain is installed, this is a c2c bug, please report it\n{}",
             String::from_utf8_lossy(&out.stderr)
         ));
     }

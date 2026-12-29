@@ -745,6 +745,26 @@ Sparse CSR matrices: conversion, sparse x dense products, transpose, pruning, di
 | `fn prune_threshold(w: &tensor<f32, [?, ?]>, sparsity: f32) -> f32` | The magnitude threshold that zeroes the `sparsity` fraction (0..1) of `w`'s entries. |
 | `fn prune(w: &tensor<f32, [?, ?]>, sparsity: f32) -> Csr` | Magnitude pruning: `w` without (about) its `sparsity` fraction of smallest entries. |
 
+## std/gpu
+
+Tensor operations as GPU kernels (matmul, elementwise, RMSNorm, softmax, RoPE, embeddings) for every `--target`.
+
+| Declaration | Description |
+|---|---|
+| `const GPU_BLOCK: i64 = 256` | Threads per block used by the launches below. |
+| `fn gpu_blocks(n: i64) -> i64` | Blocks for `n` threads. |
+| `fn gpu_matmul(a: &device<f32>, b: &device<f32>, c: &device<f32>, m: i64, k: i64, n: i64)` | `c = a @ b` for an `m` x `k` matrix `a` and a `k` x `n` matrix `b`. |
+| `fn gpu_add(a: &device<f32>, b: &device<f32>, out: &device<f32>, n: i64)` | `out = a + b` over `n` elements. |
+| `fn gpu_mul(a: &device<f32>, b: &device<f32>, out: &device<f32>, n: i64)` | `out = a * b` (elementwise) over `n` elements. |
+| `fn gpu_silu_mul(gate: &device<f32>, up: &device<f32>, out: &device<f32>, n: i64)` | SwiGLU's gate: `out = up * silu(gate)` over `n` elements. |
+| `fn gpu_relu(x: &device<f32>, n: i64)` | `x = relu(x)` in place over `n` elements. |
+| `fn gpu_gelu(x: &device<f32>, n: i64)` | `x = gelu(x)` (tanh approximation) in place over `n` elements. |
+| `fn gpu_add_rows(x: &device<f32>, bias: &device<f32>, rows: i64, cols: i64)` | Adds `bias` (length `cols`) to every row of the `rows` x `cols` matrix `x`. |
+| `fn gpu_rmsnorm(x: &device<f32>, w: &device<f32>, out: &device<f32>, rows: i64, cols: i64, eps: f32)` | RMSNorm of each row of the `rows` x `cols` matrix `x`, scaled by `w`, into `out`. |
+| `fn gpu_softmax(x: &device<f32>, rows: i64, cols: i64)` | Softmax of each row of the `rows` x `cols` matrix `x`, in place. |
+| `fn gpu_rope(x: &device<f32>, rows: i64, heads: i64, dim: i64, pos0: i64, theta: f32)` | Rotary position embedding in place: `x` holds `rows` positions (starting at `pos0`) of `heads` heads of `dim` values, rotated in adjacent pairs with base `theta`. |
+| `fn gpu_embed(table: &device<f32>, ids: &device<i64>, out: &device<f32>, n: i64, dim: i64)` | Rows `ids[0..n]` of the embedding `table` (rows of `dim` values) into `out`. |
+
 ## std/dist
 
 Multi-process / multi-node data parallelism over TCP: ring all-reduce, broadcast, barrier, sharding.

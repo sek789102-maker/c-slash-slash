@@ -35,6 +35,26 @@ jobs:
           long=$(find src tests examples -type f -exec wc -l {} + | awk '$2 != "total" && $1 > 400')
           if [ -n "$long" ]; then echo "$long"; exit 1; fi
 
+  # GPU targets without a GPU: Vulkan programs run on Mesa's software driver (lavapipe),
+  # CUDA kernels are compiled to sm_80 machine code (clang + ptxas from NVIDIA's pip
+  # wheels) and HIP programs are built and linked for gfx90a.
+  gpu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Vulkan (lavapipe, glslang) and HIP toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends glslang-tools mesa-vulkan-drivers libvulkan-dev libamdhip64-dev rocm-device-libs-17
+      - name: CUDA headers, libdevice and ptxas
+        run: python3 scripts/cuda_for_clang.py "$RUNNER_TEMP/cuda"
+      - name: GPU tests
+        run: cargo test --test gpu
+        env:
+          C2_REQUIRE_GPU_TOOLS: 1
+          C2_CUDA_PATH: ${{ runner.temp }}/cuda
+
   # Cross builds: AArch64 Linux (run under QEMU) and Windows x64 (MinGW-w64 link).
   cross:
     runs-on: ubuntu-latest

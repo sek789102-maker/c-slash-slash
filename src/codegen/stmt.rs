@@ -203,7 +203,9 @@ impl Gen<'_> {
         for a in args {
             let n = self.fresh("arg");
             let code = self.expr(a);
-            if a.ty().as_device().is_some() {
+            if a.ty().as_device().is_some() && self.opts.gpu == super::Gpu::Vulkan {
+                self.line(&format!("const VkBuffer {n}_buf = ({code}).buf;"));
+            } else if a.ty().as_device().is_some() {
                 self.line(&format!("auto* {n} = ({code}).d;"));
             } else {
                 self.line(&format!("const auto {n} = {code};"));
@@ -212,7 +214,23 @@ impl Gen<'_> {
         }
         let f = super::fn_name(kernel);
         let loc = self.loc(span);
-        if self.opts.cuda {
+        if self.opts.gpu == super::Gpu::Vulkan {
+            let (mut bufs, mut slots) = (Vec::new(), Vec::new());
+            for (a, n) in args.iter().zip(&names) {
+                if a.ty().as_device().is_some() {
+                    bufs.push(format!("{n}_buf"));
+                } else {
+                    slots.push(n.clone());
+                }
+            }
+            self.line(&format!("unsigned char c2_args[{}] = {{}};", 8 * (slots.len() + 1)));
+            for (i, n) in slots.iter().enumerate() {
+                self.line(&format!("std::memcpy(c2_args + {}, &{n}, sizeof({n}));", 8 * i));
+            }
+            bufs.push("VK_NULL_HANDLE".into());
+            self.line(&format!("const VkBuffer c2_bufs[] = {{{}}};", bufs.join(", ")));
+            self.line(&format!("c2rt::vk_launch(c2_kern_{f}, {g}, {b}, c2_bufs, c2_args, {loc});"));
+        } else if self.opts.gpu.cuda_like() {
             self.line(&format!(
                 "{f}<<<static_cast<unsigned>({g}), static_cast<unsigned>({b})>>>({});",
                 names.join(", ")

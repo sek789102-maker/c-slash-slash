@@ -60,7 +60,7 @@ fn kernels_for_cpu_and_cuda() {
     let cpu = gen(src);
     assert!(cpu.contains("static void f_k(const c2rt::KCtx& c2_k, float* v_x)"), "{cpu}");
     assert!(cpu.contains("c2rt::launch("), "{cpu}");
-    let cuda = gen_with(src, Options { cuda: true, ..Default::default() });
+    let cuda = gen_with(src, Options { gpu: super::Gpu::Cuda, ..Default::default() });
     assert!(cuda.contains("__global__ void f_k(float* v_x)"), "{cuda}");
     assert!(cuda.contains("blockIdx.x"), "{cuda}");
     assert!(cuda.contains("<<<"), "{cuda}");

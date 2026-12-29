@@ -63,7 +63,10 @@ print("multiples of 7:", regs[0]);
 - **Performance runtime:** persistent thread pool, packed AVX-512 GEMM micro-kernel
   (~230 GFLOP/s f32 on 4 cores), race-free `parallel for` / `simd for` with `reduce`.
 - **GPU:** `@kernel fn`, `launch k[grid, block](...)`, `device<T>`; emulated on the CPU by
-  default, or emitted as CUDA C++ with `--target cuda`.
+  default, or built for NVIDIA (`--target cuda`), AMD (`hip`), any Vulkan GPU (`vulkan`)
+  or emitted as Metal for Apple; `std/gpu` has matmul, RMSNorm, softmax, RoPE and more as
+  kernels. CI runs Vulkan programs on a software driver and compiles CUDA / HIP to
+  machine code; no real GPU has run them yet ([docs/gpu.md](docs/gpu.md)).
 - **Developer experience:** errors with source snippets, notes and "did you mean"
   suggestions; `c2c fmt` formatter; `c2c check`; `c2c interp` (built-in interpreter,
   no C++ compiler needed); an Android app; packages (`c2.toml`, path and git

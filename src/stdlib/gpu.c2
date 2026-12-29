@@ -1,0 +1,168 @@
+// std/gpu.c2 — tensor operations as GPU kernels on row-major f32 device buffers. They
+// run wherever `--target` puts kernels: emulated on the CPU (the default), CUDA
+// (NVIDIA), HIP (AMD), Vulkan (any vendor) or Metal (Apple). Copy tensors in and out
+// with `to_device` / `to_host`; keep intermediate results on the device.
+
+/// Threads per block used by the launches below.
+const GPU_BLOCK: i64 = 256;
+
+/// Blocks for `n` threads.
+fn gpu_blocks(n: i64) -> i64 {
+    return max((n + GPU_BLOCK - 1) / GPU_BLOCK, 1);
+}
+
+@kernel fn gpu_matmul_k(a: device<f32>, b: device<f32>, c: device<f32>, m: i64, k: i64, n: i64) {
+    let id = global_id();
+    if id < m * n {
+        let i = id / n;
+        let j = id % n;
+        var s: f32 = 0.0;
+        for p in 0..k {
+            s += a[i * k + p] * b[p * n + j];
+        }
+        c[id] = s;
+    }
+}
+
+/// `c = a @ b` for an `m` x `k` matrix `a` and a `k` x `n` matrix `b`.
+fn gpu_matmul(a: &device<f32>, b: &device<f32>, c: &device<f32>, m: i64, k: i64, n: i64) {
+    launch gpu_matmul_k[gpu_blocks(m * n), GPU_BLOCK](a, b, c, m, k, n);
+}
+
+@kernel fn gpu_binary_k(a: device<f32>, b: device<f32>, out: device<f32>, n: i64, op: i64) {
+    let i = global_id();
+    if i < n {
+        if op == 0 {
+            out[i] = a[i] + b[i];
+        } else if op == 1 {
+            out[i] = a[i] * b[i];
+        } else {
+            out[i] = a[i] * (b[i] / (1.0 + exp(-b[i])));
+        }
+    }
+}
+
+/// `out = a + b` over `n` elements.
+fn gpu_add(a: &device<f32>, b: &device<f32>, out: &device<f32>, n: i64) {
+    launch gpu_binary_k[gpu_blocks(n), GPU_BLOCK](a, b, out, n, 0);
+}
+
+/// `out = a * b` (elementwise) over `n` elements.
+fn gpu_mul(a: &device<f32>, b: &device<f32>, out: &device<f32>, n: i64) {
+    launch gpu_binary_k[gpu_blocks(n), GPU_BLOCK](a, b, out, n, 1);
+}
+
+/// SwiGLU's gate: `out = up * silu(gate)` over `n` elements.
+fn gpu_silu_mul(gate: &device<f32>, up: &device<f32>, out: &device<f32>, n: i64) {
+    launch gpu_binary_k[gpu_blocks(n), GPU_BLOCK](up, gate, out, n, 2);
+}
+
+@kernel fn gpu_unary_k(x: device<f32>, n: i64, op: i64) {
+    let i = global_id();
+    if i < n {
+        if op == 0 {
+            x[i] = relu(x[i]);
+        } else {
+            x[i] = gelu(x[i]);
+        }
+    }
+}
+
+/// `x = relu(x)` in place over `n` elements.
+fn gpu_relu(x: &device<f32>, n: i64) {
+    launch gpu_unary_k[gpu_blocks(n), GPU_BLOCK](x, n, 0);
+}
+
+/// `x = gelu(x)` (tanh approximation) in place over `n` elements.
+fn gpu_gelu(x: &device<f32>, n: i64) {
+    launch gpu_unary_k[gpu_blocks(n), GPU_BLOCK](x, n, 1);
+}
+
+@kernel fn gpu_add_rows_k(x: device<f32>, bias: device<f32>, rows: i64, cols: i64) {
+    let i = global_id();
+    if i < rows * cols {
+        x[i] = x[i] + bias[i % cols];
+    }
+}
+
+/// Adds `bias` (length `cols`) to every row of the `rows` x `cols` matrix `x`.
+fn gpu_add_rows(x: &device<f32>, bias: &device<f32>, rows: i64, cols: i64) {
+    launch gpu_add_rows_k[gpu_blocks(rows * cols), GPU_BLOCK](x, bias, rows, cols);
+}
+
+@kernel fn gpu_rmsnorm_k(x: device<f32>, w: device<f32>, out: device<f32>, rows: i64, cols: i64, eps: f32) {
+    let r = global_id();
+    if r < rows {
+        var ss: f32 = 0.0;
+        for j in 0..cols {
+            ss += x[r * cols + j] * x[r * cols + j];
+        }
+        let inv = 1.0 / sqrt(ss / cols as f32 + eps);
+        for j in 0..cols {
+            out[r * cols + j] = x[r * cols + j] * inv * w[j];
+        }
+    }
+}
+
+/// RMSNorm of each row of the `rows` x `cols` matrix `x`, scaled by `w`, into `out`.
+fn gpu_rmsnorm(x: &device<f32>, w: &device<f32>, out: &device<f32>, rows: i64, cols: i64, eps: f32) {
+    launch gpu_rmsnorm_k[gpu_blocks(rows), GPU_BLOCK](x, w, out, rows, cols, eps);
+}
+
+@kernel fn gpu_softmax_k(x: device<f32>, rows: i64, cols: i64) {
+    let r = global_id();
+    if r < rows {
+        var m = x[r * cols];
+        for j in 1..cols {
+            m = max(m, x[r * cols + j]);
+        }
+        var s: f32 = 0.0;
+        for j in 0..cols {
+            let e = exp(x[r * cols + j] - m);
+            x[r * cols + j] = e;
+            s += e;
+        }
+        for j in 0..cols {
+            x[r * cols + j] = x[r * cols + j] / s;
+        }
+    }
+}
+
+/// Softmax of each row of the `rows` x `cols` matrix `x`, in place.
+fn gpu_softmax(x: &device<f32>, rows: i64, cols: i64) {
+    launch gpu_softmax_k[gpu_blocks(rows), GPU_BLOCK](x, rows, cols);
+}
+
+@kernel fn gpu_rope_k(x: device<f32>, rows: i64, heads: i64, dim: i64, pos0: i64, theta: f32) {
+    let id = global_id();
+    let half = dim / 2;
+    if id < rows * heads * half {
+        let i = id % half;
+        let h = (id / half) % heads;
+        let r = id / (half * heads);
+        let angle = (pos0 + r) as f32 * exp(-(2 * i) as f32 / dim as f32 * log(theta));
+        let at = r * heads * dim + h * dim + 2 * i;
+        let a = x[at];
+        let b = x[at + 1];
+        x[at] = a * cos(angle) - b * sin(angle);
+        x[at + 1] = a * sin(angle) + b * cos(angle);
+    }
+}
+
+/// Rotary position embedding in place: `x` holds `rows` positions (starting at `pos0`)
+/// of `heads` heads of `dim` values, rotated in adjacent pairs with base `theta`.
+fn gpu_rope(x: &device<f32>, rows: i64, heads: i64, dim: i64, pos0: i64, theta: f32) {
+    launch gpu_rope_k[gpu_blocks(rows * heads * (dim / 2)), GPU_BLOCK](x, rows, heads, dim, pos0, theta);
+}
+
+@kernel fn gpu_embed_k(table: device<f32>, ids: device<i64>, out: device<f32>, n: i64, dim: i64) {
+    let id = global_id();
+    if id < n * dim {
+        out[id] = table[ids[id / dim] * dim + id % dim];
+    }
+}
+
+/// Rows `ids[0..n]` of the embedding `table` (rows of `dim` values) into `out`.
+fn gpu_embed(table: &device<f32>, ids: &device<i64>, out: &device<f32>, n: i64, dim: i64) {
+    launch gpu_embed_k[gpu_blocks(n * dim), GPU_BLOCK](table, ids, out, n, dim);
+}

@@ -29,7 +29,9 @@ OPTIONS:
     -o <path>          Output executable (default: input name without extension)
     --debug            Bounds-check every tensor index (reports .c2 lines), -O1 -g
     --openmp           Run `parallel for` with OpenMP instead of the built-in thread pool
-    --target cuda      Emit CUDA C++ (`@kernel` → __global__) and build with nvcc
+    --target <gpu>     Where @kernel functions run: cpu (emulated, default), cuda (NVIDIA),
+                       hip (AMD), vulkan (any vendor), metal (Apple; emit only)
+    --gpu-arch <arch>  GPU architecture for cuda / hip (default sm_80 / gfx90a with clang)
     --ir               (emit) Print the fused kernel plan of every tensor expression
     --grad             (emit) Print the derivative code generated for grad/hvp/...
     --nan-check        Stop at the first NaN or infinity stored, naming its line
@@ -71,11 +73,18 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             "-o" => output = Some(PathBuf::from(value("a path")?)),
             "--cxx" => opts.cxx = Some(value("a compiler")?),
             "-l" => opts.libs.push(value("a library name")?),
-            "--target" => match value("a target")?.as_str() {
-                "cuda" => opts.codegen.cuda = true,
-                "cpu" => opts.codegen.cuda = false,
-                t => return Err(format!("unknown target `{t}` (expected `cpu` or `cuda`)")),
-            },
+            "--target" => {
+                use c2c::codegen::Gpu;
+                opts.codegen.gpu = match value("a target")?.as_str() {
+                    "cpu" => Gpu::Emulated,
+                    "cuda" => Gpu::Cuda,
+                    "hip" => Gpu::Hip,
+                    "vulkan" => Gpu::Vulkan,
+                    "metal" => Gpu::Metal,
+                    t => return Err(format!("unknown target `{t}` (expected cpu, cuda, hip, vulkan or metal)")),
+                }
+            }
+            "--gpu-arch" => opts.gpu_arch = Some(value("an architecture")?),
             "--debug" => opts.codegen.debug = true,
             "--nan-check" => opts.codegen.nan_check = true,
             "--no-plan" => opts.codegen.no_plan = true,
@@ -204,6 +213,8 @@ fn cmd_emit(cli: &Cli) -> i32 {
         driver::describe_grad(&cli.input)
     } else if cli.ir {
         driver::describe_ir(&cli.input)
+    } else if matches!(cli.opts.codegen.gpu, c2c::codegen::Gpu::Vulkan | c2c::codegen::Gpu::Metal) {
+        driver::describe_shaders(&cli.input, cli.opts.codegen.gpu)
     } else {
         driver::compile_to_cpp(&cli.input, &cli.opts.codegen)
     };

@@ -59,7 +59,8 @@ inline void launch(i64 grid, i64 block, F&& f, const char* file, int line) {
 "#;
 
 pub const GPU_CUDA: &str = r#"
-#if __has_include(<cuda_runtime.h>)
+#if defined(C2_HIP)
+#elif __has_include(<cuda_runtime.h>)
 #include <cuda_runtime.h>
 #else
 // Minimal declarations so the generated file can be syntax-checked without the CUDA SDK.
@@ -84,7 +85,7 @@ extern "C" int cudaConfigureCall(dim3 grid, dim3 block, std::size_t shmem = 0, c
 namespace c2rt {
 inline void cuda_check(cudaError_t e, const char* file, int line) noexcept {
     if (e != 0) {
-        std::fprintf(stderr, "%s:%d: CUDA error: %s\n", file, line, cudaGetErrorString(e));
+        std::fprintf(stderr, "%s:%d: GPU error: %s\n", file, line, cudaGetErrorString(e));
         std::exit(102);
     }
 }

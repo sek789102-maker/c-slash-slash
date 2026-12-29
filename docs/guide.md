@@ -147,8 +147,9 @@ to_host(hy, dy);
 print(hy[0], hy[999]);   // 2.0 2.0
 ```
 
-By default the grid runs on the CPU thread pool; `c2c build --target cuda` produces CUDA
-C++ for `nvcc`. See `examples/gpu_saxpy.c2`.
+By default the grid runs on the CPU thread pool; `--target cuda`, `hip`, `vulkan` or
+`metal` runs it on NVIDIA, AMD, any-vendor or Apple GPUs ([gpu.md](gpu.md)). See
+`examples/gpu_saxpy.c2` and `std/gpu` (matmul, RMSNorm, softmax, RoPE, ... as kernels).
 
 ## 9. Hardware control
 

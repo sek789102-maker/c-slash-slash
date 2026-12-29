@@ -24,7 +24,8 @@ Words after `--` are the program's arguments (`arg_count()`, `arg(i)`):
 | `-o <path>` | Output executable (default: the input name without `.c2`; in a package `target/<name>`) |
 | `--debug` | Bounds-check every tensor index (errors name the `.c2` line), `-O1 -g` |
 | `--openmp` | Run `parallel for` with OpenMP instead of the built-in thread pool |
-| `--target cuda` | Emit CUDA C++ (`@kernel` → `__global__`) and build with `nvcc` |
+| `--target <gpu>` | Where `@kernel` functions run: `cpu` (emulated, default), `cuda` (NVIDIA: `nvcc` or clang + `$CUDA_PATH`), `hip` (AMD: `hipcc` or clang), `vulkan` (any vendor: glslangValidator + Vulkan loader), `metal` (`emit` only). With `emit`, `vulkan` / `metal` print the shaders. See [gpu.md](gpu.md) |
+| `--gpu-arch <arch>` | GPU architecture for `cuda` / `hip` (`sm_90`, `gfx1100`, ...; clang defaults: `sm_80`, `gfx90a`) |
 | `-l <lib>` / `-l<lib>` | Link a C library (for `extern "C"` functions) |
 | `--cxx <compiler>` | Host C++ compiler (default: `$CXX`, then `clang++`, then `g++`) |
 | `--portable` | Do not tune for the build machine's CPU (no `-march=native` / `-mcpu=native`) |

@@ -69,8 +69,9 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
 | `src/parser/`      | Tokens → AST (recursive descent, precedence climbing)                  |
 | `src/sema/`        | Name/type resolution, type checking, ownership (moves), mutability, race checks, return analysis |
 | `src/ir/`          | Tensor-expression IR: lowering from typed AST, kernel fusion          |
-| `src/codegen/`     | Typed AST + fused kernels → C++20 / CUDA source; `plan.rs` folds single-use tensor `let`s across statements and frees tensors after their last use (`--no-plan`) |
-| `src/runtime/`     | Header-only C++ runtime embedded in the output (print, f16/bf16, thread pool, tensors, GEMM micro-kernel, NN ops, GPU emulation) |
+| `src/gpubuild.rs`  | GPU targets of the build: SPIR-V via glslangValidator, CUDA / HIP compiler selection (nvcc / hipcc or clang) |
+| `src/codegen/`     | Typed AST + fused kernels → C++20 / CUDA / HIP source; `shader.rs` translates `@kernel`s to GLSL (Vulkan) and Metal; `plan.rs` folds single-use tensor `let`s across statements and frees tensors after their last use (`--no-plan`) |
+| `src/runtime/`     | Header-only C++ runtime embedded in the output (print, f16/bf16, thread pool, tensors, caching allocator, GEMM micro-kernel + self-tuning, NN ops, GPU emulation, CUDA / HIP layer, Vulkan runtime) |
 | `src/diagnostics.rs` | Error type (message, span, notes, help) and rendering (snippet, caret, colors), `suggest` ("did you mean") |
 
 ### Language surface (v0.3)

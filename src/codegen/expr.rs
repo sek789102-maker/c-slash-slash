@@ -198,7 +198,7 @@ impl Gen<'_> {
             a[i].clone()
         };
         let kctx = |field: &str, cuda: &str, g: &Self| -> String {
-            if g.opts.cuda {
+            if g.opts.gpu.cuda_like() {
                 cuda.to_string()
             } else {
                 format!("c2_k.{field}")
@@ -227,7 +227,7 @@ impl Gen<'_> {
             "atomic_cas" => format!("c2rt::cas({}, {}, {})", arg(self, 0), arg(self, 1), arg(self, 2)),
             "global_id" => {
                 let cuda = "(static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x)";
-                if self.opts.cuda {
+                if self.opts.gpu.cuda_like() {
                     cuda.into()
                 } else {
                     "(c2_k.block * c2_k.bdim + c2_k.thread)".into()

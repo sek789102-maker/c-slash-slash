@@ -12,6 +12,7 @@ mod kernels;
 mod loops;
 mod model;
 mod plan;
+pub mod shader;
 mod stmt;
 mod sys;
 mod tensor;
@@ -30,14 +31,39 @@ use std::fmt::Write;
 pub struct Options {
     /// Runtime bounds checks on every tensor index.
     pub debug: bool,
-    /// Emit CUDA C++ (`__global__` kernels, `<<<>>>` launches) instead of CPU emulation.
-    pub cuda: bool,
+    /// Where `@kernel` functions run (`--target`).
+    pub gpu: Gpu,
+    /// SPIR-V of each kernel for `Gpu::Vulkan` (kernel name, words), from the driver.
+    pub spirv: Vec<(String, Vec<u32>)>,
     /// Emit `#line` directives mapping back to the `.c2` sources.
     pub line_directives: bool,
     /// Check every stored float for NaN / infinity (`--nan-check`).
     pub nan_check: bool,
     /// Turn off block planning (`--no-plan`): no folding of tensor `let`s, no early frees.
     pub no_plan: bool,
+}
+
+/// Where `@kernel` functions run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Gpu {
+    /// On the CPU thread pool (the default; also the interpreter's model).
+    #[default]
+    Emulated,
+    /// CUDA C++ (`__global__`, `<<<grid, block>>>`) for NVIDIA GPUs.
+    Cuda,
+    /// The same source with the HIP runtime, for AMD GPUs.
+    Hip,
+    /// GLSL compute shaders (SPIR-V) and the Vulkan API: any vendor.
+    Vulkan,
+    /// Metal Shading Language kernels for Apple GPUs (`c2c emit` only).
+    Metal,
+}
+
+impl Gpu {
+    /// CUDA and HIP share the kernel dialect.
+    pub fn cuda_like(self) -> bool {
+        matches!(self, Gpu::Cuda | Gpu::Hip)
+    }
 }
 
 /// Signature information codegen needs at call sites.

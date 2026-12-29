@@ -1,0 +1,83 @@
+// std/gpu.c2: every kernel agrees with the tensor library. tests/gpu.rs runs this
+// program again with `--target vulkan` (and compiles it for CUDA and HIP).
+// expect: matmul add mul silu: true true true true
+// expect: relu gelu bias: true true true
+// expect: rmsnorm softmax rope embed: true true true true
+import "std/gpu.c2";
+import "std/layers.c2";
+import "std/random.c2";
+
+fn close(a: &tensor<f32, [?, ?]>, b: &tensor<f32, [?, ?]>) -> bool {
+    let d = a - b;
+    return sqrt(sum(d * d)) <= 0.0001 * sqrt(sum(b * b)) + 0.000001;
+}
+
+/// Uploads `x`; the device buffer has the same number of elements.
+fn up(x: &tensor<f32, [?, ?]>) -> device<f32> {
+    let d: device<f32> = device_alloc(shape(x, 0) * shape(x, 1));
+    to_device(d, x);
+    return d;
+}
+
+fn down(d: &device<f32>, rows: i64, cols: i64) -> tensor<f32, [?, ?]> {
+    var x: tensor<f32, [?, ?]> = zeros(rows, cols);
+    to_host(x, d);
+    return x;
+}
+
+var r = rng_new(5);
+let m = 37;
+let k = 29;
+let n = 300;
+let a = randn(r, m, k, 1.0);
+let b = randn(r, k, n, 1.0);
+let c = randn(r, m, n, 1.0);
+let da = up(a);
+let db = up(b);
+let dc = up(c);
+let out: device<f32> = device_alloc(m * n);
+gpu_matmul(da, db, out, m, k, n);
+let mm = close(down(out, m, n), a @ b);
+let ab = a @ b;
+let dab = up(ab);
+gpu_add(dab, dc, out, m * n);
+let add = close(down(out, m, n), ab + c);
+gpu_mul(dab, dc, out, m * n);
+let mul = close(down(out, m, n), ab * c);
+gpu_silu_mul(dab, dc, out, m * n);
+let silu = close(down(out, m, n), ab * sigmoid(ab) * c);
+print("matmul add mul silu:", mm, add, mul, silu);
+
+gpu_relu(dc, m * n);
+let rl = close(down(dc, m, n), relu(c));
+let dg = up(c);
+gpu_gelu(dg, m * n);
+let ge = close(down(dg, m, n), gelu(c));
+let bias = randn(r, 1, n, 1.0);
+let dbias = up(bias);
+let dx = up(c);
+gpu_add_rows(dx, dbias, m, n);
+let bi = close(down(dx, m, n), c + reshape(clone(bias), n));
+print("relu gelu bias:", rl, ge, bi);
+
+let w = randn(r, 1, n, 1.0);
+let dw = up(w);
+gpu_rmsnorm(dab, dw, out, m, n, 0.00001);
+let rms = close(down(out, m, n), rms_norm(ab, reshape(clone(w), n), 0.00001));
+let ds = up(ab);
+gpu_softmax(ds, m, n);
+let sm = close(down(ds, m, n), softmax(ab));
+let heads = 3;
+let hd = 10;
+let q = randn(r, m, heads * hd, 1.0);
+let dq = up(q);
+gpu_rope(dq, m, heads, hd, 0, 10000.0);
+let want = reshape(rope(reshape(clone(q), m, heads, hd), rope_new(m, hd, 10000.0)), m, heads * hd);
+let ro = close(down(dq, m, heads * hd), want);
+let ids: tensor<i64, [5]> = [4, 0, 36, 4, 17];
+let dids: device<i64> = device_alloc(5);
+to_device(dids, ids);
+let demb: device<f32> = device_alloc(5 * n);
+gpu_embed(dab, dids, demb, 5, n);
+let em = close(down(demb, 5, n), take(ab, ids));
+print("rmsnorm softmax rope embed:", rms, sm, ro, em);

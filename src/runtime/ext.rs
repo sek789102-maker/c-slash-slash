@@ -332,14 +332,14 @@ inline void tape_clear() noexcept {
 }
 
 // ---- elementwise helpers used by gradients ----------------------------------------------
-template <class T> inline T step(T x) noexcept { return x > T(0) ? T(1) : T(0); }
-template <class T> inline T sign(T x) noexcept { return x > T(0) ? T(1) : (x < T(0) ? T(-1) : T(0)); }
-template <class T> inline T gelu_grad(T x) noexcept {
+template <class T> C2_HD inline T step(T x) noexcept { return x > T(0) ? T(1) : T(0); }
+template <class T> C2_HD inline T sign(T x) noexcept { return x > T(0) ? T(1) : (x < T(0) ? T(-1) : T(0)); }
+template <class T> C2_HD inline T gelu_grad(T x) noexcept {
     const float v = static_cast<float>(x);
     const float t = fast_tanh(0.7978845608f * (v + 0.044715f * v * v * v));
     return T(0.5f * (1.0f + t) + 0.5f * v * (1.0f - t * t) * 0.7978845608f * (1.0f + 0.134145f * v * v));
 }
-inline double gelu_grad(double v) noexcept {
+C2_HD inline double gelu_grad(double v) noexcept {
     const double t = std::tanh(0.7978845608028654 * (v + 0.044715 * v * v * v));
     return 0.5 * (1.0 + t) + 0.5 * v * (1.0 - t * t) * 0.7978845608028654 * (1.0 + 0.134145 * v * v);
 }
