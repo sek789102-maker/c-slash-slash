@@ -100,6 +100,12 @@
   for gfx90a (`tests/gpu.rs`, `scripts/cuda_for_clang.py`).
 - `std/gpu`: matmul, add / mul, SwiGLU gate, ReLU, GELU, bias, RMSNorm, softmax, RoPE and
   embedding lookup as kernels on every target.
+- `--profile` (compiled and interpreted): self / total time and calls per function and
+  per tensor statement, reported at exit; `C2_TRACE=trace.json` writes a Chrome /
+  Perfetto timeline.
+- `std/data`: token files (uint16 / uint32 `.bin`, numpy-compatible), next-token batches
+  shuffled per epoch from a seed, sharding across ranks, resumable position, batches
+  assembled by parallel loops; `permutation`.
 - `std/dist`: multi-process / multi-node data parallelism over TCP — ring all-reduce
   (bit-identical on every rank), broadcast, barrier, sharding;
   `examples/data_parallel.c2` checks that N ranks train exactly like one process.

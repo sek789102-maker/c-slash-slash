@@ -35,7 +35,8 @@ print("multiples of 7:", regs[0]);
 - **Training library:** AdamW, Lion, SGD and Muon; nine learning-rate schedules;
   gradient clipping and accumulation; bf16, f16 (loss scaling) and FP8 (E4M3/E5M2)
   training; checkpoint save / bit-exact resume; LoRA and QLoRA (4-bit NF4);
-  distillation, DPO and GRPO losses ([docs/training.md](docs/training.md)).
+  distillation, DPO and GRPO losses; token-file data loading with shuffling and sharding
+  ([docs/training.md](docs/training.md)).
 - **Model building:** compile-time-checked `einsum`, gather / scatter, patch
   (un)folding; layers for transformers (attention, RoPE, RMSNorm, SwiGLU, embeddings),
   1-/2-/3-D convolution and pooling, mixture of experts, Mamba state-space blocks,
@@ -48,7 +49,7 @@ print("multiples of 7:", regs[0]);
   server that runs on the Android app too ([docs/inference.md](docs/inference.md)).
 - **Speed and scale:** statements fused into whole-block kernel graphs, tensors freed
   after their last use into a caching allocator, self-tuning GEMM block sizes
-  (`C2_TUNE=1`), `vmap`, FlashAttention, sparse matrices, and data-parallel training
+  (`C2_TUNE=1`), a profiler (`--profile`, Chrome traces), `vmap`, FlashAttention, sparse matrices, and data-parallel training
   across processes and machines with a ring all-reduce
   ([docs/performance.md](docs/performance.md)).
 - **Core language:** `fn` / `inline fn`, `struct`, `&T` / `&mut T`, `if/while/for`,

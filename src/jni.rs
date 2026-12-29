@@ -78,6 +78,7 @@ pub fn run(source: &str, tmp_dir: &str) -> String {
             stdout: String::new(),
             error: Some("error: internal interpreter error\n".into()),
             exit_code: 101,
+            profile: None,
         });
     let err = outcome.error.unwrap_or_default();
     format!("{}\n{}\n{}{}", outcome.exit_code, outcome.stdout.len(), outcome.stdout, err)

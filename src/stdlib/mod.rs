@@ -42,6 +42,7 @@ pub const MODULES: &[(&str, &str)] = &[
     ("sparse", include_str!("sparse.c2")),
     ("dist", include_str!("dist.c2")),
     ("gpu", include_str!("gpu.c2")),
+    ("data", include_str!("data.c2")),
 ];
 
 /// Source of module `name` (without `std/` and `.c2`).

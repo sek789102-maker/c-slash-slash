@@ -8,18 +8,51 @@ use crate::types::{Storage, Type};
 impl Gen<'_> {
     pub(super) fn stmts(&mut self, stmts: &[Stmt]) {
         let Some(skip) = self.plan_skip.clone() else {
-            stmts.iter().for_each(|s| self.stmt(s));
+            stmts.iter().for_each(|s| self.timed_stmt(s));
             return;
         };
         let sigs = &self.sigs;
         let body = super::plan::fold_lets(stmts.to_vec(), &skip, &|n| !sigs.contains_key(n));
         let free = super::plan::releases(&body, &skip);
         for (s, names) in body.iter().zip(free) {
-            self.stmt(s);
+            self.timed_stmt(s);
             for n in names {
                 self.line(&format!("c2rt::release({});", var_name(&n)));
             }
         }
+    }
+
+    /// A statement, timed as its own region under `--profile` if it computes a tensor.
+    fn timed_stmt(&mut self, s: &Stmt) {
+        let simple = matches!(s, Stmt::Decl { .. } | Stmt::Assign { .. } | Stmt::Expr(_) | Stmt::Return(Some(_), _));
+        let mut tensor = false;
+        if self.opts.profile && simple && !self.in_kernel {
+            super::plan::each_in_stmt(s, &mut |e| tensor |= crate::ir::is_tensor_op(e));
+        }
+        if !tensor {
+            return self.stmt(s);
+        }
+        let span = s.span();
+        let id = self.prof_region(format!("{}:{} (tensor)", self.sources.path(span.file), span.line));
+        if matches!(s, Stmt::Return(..)) {
+            // Timed until the returned value is built.
+            self.line(&format!("{{ c2rt::ProfScope c2_prof_ret({id});"));
+            self.stmt(s);
+            self.line("}");
+            return;
+        }
+        self.line(&format!("c2rt::prof_enter({id});"));
+        self.stmt(s);
+        self.line("c2rt::prof_leave();");
+    }
+
+    /// Registers a profiled region (code generated twice for one line shares it).
+    pub(super) fn prof_region(&mut self, name: String) -> usize {
+        if let Some(i) = self.prof.iter().position(|n| *n == name) {
+            return i;
+        }
+        self.prof.push(name);
+        self.prof.len() - 1
     }
 
     /// Whether to plan the blocks of a function body (see `plan.rs`).

@@ -11,6 +11,7 @@ mod model;
 mod nn;
 pub mod num;
 mod place;
+mod profile;
 mod sys;
 mod tensor;
 pub mod value;
@@ -70,11 +71,13 @@ pub struct Options {
     /// Also append the output here as it is printed, for another thread to show while
     /// the program runs (the Android app does).
     pub live: Option<Arc<Mutex<Vec<u8>>>>,
+    /// Time every function call (`--profile`); the report is in `Outcome::profile`.
+    pub profile: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { tmp_dir: None, max_output: 16 << 20, cancel: None, files: Vec::new(), nan_check: false, args: Vec::new(), stream: false, live: None }
+        Options { tmp_dir: None, max_output: 16 << 20, cancel: None, files: Vec::new(), nan_check: false, args: Vec::new(), stream: false, live: None, profile: false }
     }
 }
 
@@ -85,6 +88,8 @@ pub struct Outcome {
     /// A rendered compile or runtime error.
     pub error: Option<String>,
     pub exit_code: i32,
+    /// The `--profile` report.
+    pub profile: Option<String>,
 }
 
 /// Type-checks and runs one in-memory program.
@@ -95,7 +100,7 @@ pub fn run_source(name: &str, text: &str, opts: &Options) -> Outcome {
     });
     match loaded {
         Ok((program, sources)) => run_program(&program, &sources, opts),
-        Err(e) => Outcome { stdout: String::new(), error: Some(e), exit_code: 1 },
+        Err(e) => Outcome { stdout: String::new(), error: Some(e), exit_code: 1, profile: None },
     }
 }
 
@@ -108,7 +113,7 @@ pub fn run_program(program: &Program, sources: &SourceMap, opts: &Options) -> Ou
         let worker = std::thread::Builder::new().stack_size(STACK_BYTES).spawn_scoped(s, || run_here(program, sources, opts));
         match worker.map(|h| h.join()) {
             Ok(Ok(outcome)) => outcome,
-            _ => Outcome { stdout: String::new(), error: Some("error: internal interpreter error\n".into()), exit_code: 101 },
+            _ => Outcome { stdout: String::new(), error: Some("error: internal interpreter error\n".into()), exit_code: 101, profile: None },
         }
     })
 }
@@ -128,7 +133,8 @@ fn run_here(program: &Program, sources: &SourceMap, opts: &Options) -> Outcome {
             (Some(text), 101)
         }
     };
-    Outcome { stdout: String::from_utf8_lossy(&it.out).into_owned(), error, exit_code }
+    let profile = it.prof.as_ref().map(|p| p.report(sources, it.start.elapsed().as_secs_f64()));
+    Outcome { stdout: String::from_utf8_lossy(&it.out).into_owned(), error, exit_code, profile }
 }
 
 /// `--nan-check`: the first non-finite float in `v` (counting float leaves in order).
@@ -199,6 +205,7 @@ struct Interp<'p> {
     printed: usize,
     opts: &'p Options,
     start: std::time::Instant,
+    prof: Option<profile::Profiler<'p>>,
 }
 
 impl<'p> Interp<'p> {
@@ -226,6 +233,7 @@ impl<'p> Interp<'p> {
             printed: 0,
             opts,
             start: std::time::Instant::now(),
+            prof: opts.profile.then(profile::Profiler::default),
         }
     }
 

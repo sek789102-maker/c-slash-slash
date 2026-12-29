@@ -46,6 +46,7 @@ MODULES = [
     ("flash", "FlashAttention: exact attention in 64 x 64 blocks with an online softmax (no score matrix), grouped-query heads, differentiable."),
     ("sparse", "Sparse CSR matrices: conversion, sparse x dense products, transpose, pruning, differentiable `spmm`."),
     ("gpu", "Tensor operations as GPU kernels (matmul, elementwise, RMSNorm, softmax, RoPE, embeddings) for every `--target`."),
+    ("data", "Training data: token files (uint16 / uint32 `.bin`), shuffled next-token batches, sharding across ranks, parallel batch assembly."),
     ("dist", "Multi-process / multi-node data parallelism over TCP: ring all-reduce, broadcast, barrier, sharding."),
 ]
 HEADER = """# Standard library

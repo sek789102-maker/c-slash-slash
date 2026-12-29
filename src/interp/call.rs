@@ -168,7 +168,14 @@ impl<'p> Interp<'p> {
         for (p, loc) in f.params.iter().zip(locs) {
             self.env.push((p.name.as_str(), loc));
         }
+        let timed = !f.kernel && self.prof.is_some();
+        if timed {
+            self.prof.as_mut().unwrap().enter();
+        }
         let flow = self.block(&f.body);
+        if timed {
+            self.prof.as_mut().unwrap().leave(f);
+        }
         self.depth -= 1;
         self.env.truncate(mark);
         self.base = saved_base;

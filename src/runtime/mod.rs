@@ -12,10 +12,12 @@ mod gpu;
 mod model;
 mod nn;
 mod pool;
+mod profile;
 mod sys;
 mod tensor;
 mod vulkan;
 
+pub use profile::PROFILE;
 pub use sys::NET;
 
 /// Builds the prelude; `gpu` selects the GPU section (CPU emulation, CUDA, HIP, Vulkan).

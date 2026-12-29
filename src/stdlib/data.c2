@@ -1,0 +1,129 @@
+// std/data.c2 — training data: token files (the little-endian uint16 / uint32 `.bin`
+// format of nanoGPT and llm.c), batches of next-token windows shuffled per epoch
+// (deterministically, from a seed), sharding across data-parallel ranks (std/dist),
+// batches assembled by parallel loops, and permutations for other datasets.
+import "std/random.c2";
+
+/// A token stream: `len` tokens as little-endian unsigned integers of `width` bytes.
+struct Tokens {
+    bytes: tensor<u8, [?]>,
+    width: i64,
+    len: i64,
+}
+
+/// Tokens from a file of little-endian unsigned integers, `width` bytes each (2 for
+/// vocabularies up to 65 536 tokens, 4 above). A missing file gives 0 tokens.
+fn tokens_open(path: str, width: i64) -> Tokens {
+    let b = read_file(path);
+    let n = shape(b, 0) / width;
+    return Tokens { bytes: b, width: width, len: n };
+}
+
+/// Tokens from a tensor, stored with `width` bytes each.
+fn tokens_from(t: &tensor<i64, [?]>, width: i64) -> Tokens {
+    let n = shape(t, 0);
+    var b: tensor<u8, [?]> = zeros(n * width);
+    parallel for i in 0..n {
+        var v = t[i];
+        for k in 0..width {
+            b[i * width + k] = (v & 255) as u8;
+            v = v >> 8;
+        }
+    }
+    return Tokens { bytes: b, width: width, len: n };
+}
+
+/// Writes `t` to `path` in the format `tokens_open` reads.
+fn tokens_save(t: &Tokens, path: str) -> bool {
+    return write_file(path, t.bytes);
+}
+
+/// Token `i` of `t`.
+fn token_at(t: &Tokens, i: i64) -> i64 {
+    var v: i64 = 0;
+    for k in 0..t.width {
+        v = v | ((t.bytes[i * t.width + k] as i64) << (8 * k));
+    }
+    return v;
+}
+
+/// A batch: `x[b, j]` is a token and `y[b, j]` the one after it.
+struct Batch {
+    x: tensor<i64, [?, ?]>,
+    y: tensor<i64, [?, ?]>,
+}
+
+/// Batches of `batch` windows of `ctx` tokens. The stream is cut into windows of `ctx`
+/// tokens (plus the next one for the targets), visited in a new random order every
+/// epoch. With `world` data-parallel ranks, each step takes `batch * world` windows and
+/// rank `rank` gets its own `batch` of them; the last incomplete step of an epoch is
+/// skipped. `epoch` and `step` can be saved and restored to resume exactly.
+struct Loader {
+    batch: i64,
+    ctx: i64,
+    seed: u64,
+    rank: i64,
+    world: i64,
+    epoch: i64,
+    step: i64,
+    order: tensor<i64, [?]>,
+}
+
+/// `0..n` in a random order that depends only on `seed` and `epoch`.
+fn permutation(n: i64, seed: u64, epoch: i64) -> tensor<i64, [?]> {
+    var p: tensor<i64, [?]> = zeros(n);
+    for i in 0..n {
+        p[i] = i;
+    }
+    var r = rng_seeded(seed, epoch as u64);
+    for i in 0..n - 1 {
+        let j = rng_range(r, i, n);
+        let t = p[i];
+        p[i] = p[j];
+        p[j] = t;
+    }
+    return p;
+}
+
+/// A loader over `data` for rank `rank` of `world` (0 and 1 without data parallelism).
+fn loader_new(data: &Tokens, batch: i64, ctx: i64, seed: u64, rank: i64, world: i64) -> Loader {
+    let windows = max((data.len - 1) / ctx, 0);
+    return Loader { batch: batch, ctx: ctx, seed: seed, rank: rank, world: world, epoch: 0, step: 0, order: permutation(windows, seed, 0) };
+}
+
+/// Steps per epoch.
+fn loader_steps(l: &Loader) -> i64 {
+    return shape(l.order, 0) / (l.batch * l.world);
+}
+
+/// Moves to `step` of `epoch` (for resuming from a checkpoint).
+fn loader_seek(l: &mut Loader, epoch: i64, step: i64) {
+    if epoch != l.epoch {
+        l.order = permutation(shape(l.order, 0), l.seed, epoch);
+    }
+    l.epoch = epoch;
+    l.step = step;
+}
+
+/// The next batch for this rank; rows are copied in parallel.
+fn loader_next(l: &mut Loader, data: &Tokens) -> Batch {
+    if l.step >= loader_steps(l) {
+        loader_seek(l, l.epoch + 1, 0);
+    }
+    let ctx = l.ctx;
+    let first = (l.step * l.world + l.rank) * l.batch;
+    var x: tensor<i64, [?, ?]> = zeros(l.batch, ctx);
+    var y: tensor<i64, [?, ?]> = zeros(l.batch, ctx);
+    parallel for b in 0..l.batch {
+        let start = l.order[first + b] * ctx;
+        var prev = token_at(data, start);
+        for j in 0..ctx {
+            let next = token_at(data, start + j + 1);
+            x[b, j] = prev;
+            y[b, j] = next;
+            prev = next;
+        }
+    }
+    l.step += 1;
+    return Batch { x: x, y: y };
+}

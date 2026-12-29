@@ -31,6 +31,7 @@ Words after `--` are the program's arguments (`arg_count()`, `arg(i)`):
 | `--portable` | Do not tune for the build machine's CPU (no `-march=native` / `-mcpu=native`) |
 | `--keep-cpp` | Keep the generated C++ next to the executable |
 | `--nan-check` | Stop at the first NaN or infinity a declaration or assignment stores, with its `.c2` line (also `c2c interp --nan-check`) |
+| `--profile` | Time every function and tensor statement; report at exit (also `c2c interp --profile`, functions only); see [performance.md](performance.md#profiling) |
 | `--no-plan` | Keep every tensor `let` and free tensors at the end of their scope (no cross-statement fusion, no early frees; see [performance.md](performance.md)) |
 | `--ir` | (`emit`) print the kernel-fusion plan instead of C++ |
 | `--grad` | (`emit`) print the derivative functions generated for `grad`, `hvp`, ... ([autodiff.md](autodiff.md)) |
@@ -77,6 +78,7 @@ would be reformatted, which is useful in CI.
 | `C2_MEM=1` | (compiled programs) print peak tensor memory and allocator reuse at exit |
 | `C2_TUNE=1` / `verbose` | (compiled programs) tune matmul block sizes per shape ([performance.md](performance.md)) |
 | `C2_TUNE_FILE=path` | Keep the tuned block sizes across runs |
+| `C2_TRACE=path.json` | (programs built with `--profile`) write a Chrome / Perfetto trace |
 
 ## Exit status
 

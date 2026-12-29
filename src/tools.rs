@@ -183,6 +183,7 @@ pub fn cmd_interp(all: &[String]) -> i32 {
     };
     let opts = c2c::interp::Options {
         nan_check: args.iter().any(|a| a == "--nan-check"),
+        profile: args.iter().any(|a| a == "--profile"),
         args: prog_args.to_vec(),
         stream: true,
         ..Default::default()
@@ -193,6 +194,9 @@ pub fn cmd_interp(all: &[String]) -> i32 {
     let _ = std::io::stdout().flush();
     if let Some(e) = &outcome.error {
         report(e);
+    }
+    if let Some(p) = &outcome.profile {
+        eprint!("{p}");
     }
     outcome.exit_code
 }

@@ -1,0 +1,103 @@
+// std/data.c2: token files round-trip; every window is seen once per epoch, split
+// between ranks without overlap; orders are reproducible and change per epoch;
+// resuming with loader_seek continues exactly.
+// expect: files: true true 100000
+// expect: targets follow inputs: true
+// expect: epoch covers every window once: true
+// expect: ranks disjoint: true
+// expect: reproducible: true new order next epoch: true
+// expect: resume: true
+import "std/data.c2";
+
+let n = 100000;
+var t: tensor<i64, [?]> = zeros(n);
+for i in 0..n {
+    t[i] = (i * 7919) % 70000;
+}
+let w4 = tokens_from(t, 4);
+let ok4 = tokens_save(w4, "/tmp/c2-tokens4.bin");
+let back4 = tokens_open("/tmp/c2-tokens4.bin", 4);
+var same = ok4 && back4.len == n;
+for i in 0..n {
+    same = same && token_at(back4, i) == t[i];
+}
+var small: tensor<i64, [?]> = zeros(n);
+for i in 0..n {
+    small[i] = t[i] % 65536;
+}
+let w2 = tokens_from(small, 2);
+let ok2 = tokens_save(w2, "/tmp/c2-tokens2.bin");
+let back2 = tokens_open("/tmp/c2-tokens2.bin", 2);
+var same2 = ok2;
+for i in 0..n {
+    same2 = same2 && token_at(back2, i) == small[i];
+}
+print("files:", same, same2, back2.len);
+
+// Two ranks, batch 8, windows of 16 tokens over consecutive integers.
+var seq: tensor<i64, [?]> = zeros(4001);
+for i in 0..4001 {
+    seq[i] = i;
+}
+let data = tokens_from(seq, 4);
+var a = loader_new(data, 8, 16, 42, 0, 2);
+var b = loader_new(data, 8, 16, 42, 1, 2);
+let steps = loader_steps(a);
+var seen: tensor<i64, [?]> = zeros(250);
+var follow = true;
+var disjoint = true;
+for s in 0..steps {
+    let ba = loader_next(a, data);
+    let bb = loader_next(b, data);
+    for r in 0..8 {
+        seen[ba.x[r, 0] / 16] += 1;
+        seen[bb.x[r, 0] / 16] += 1;
+        for j in 0..16 {
+            follow = follow && ba.y[r, j] == ba.x[r, j] + 1 && ba.x[r, j] == ba.x[r, 0] + j;
+        }
+        for q in 0..8 {
+            disjoint = disjoint && ba.x[r, 0] != bb.x[q, 0];
+        }
+    }
+}
+var once = true;
+for w in 0..steps * 16 {
+    once = once && seen[w] <= 1;
+}
+var total = 0;
+for w in 0..250 {
+    total += seen[w];
+}
+print("targets follow inputs:", follow);
+print("epoch covers every window once:", once && total == steps * 16);
+print("ranks disjoint:", disjoint);
+
+var c = loader_new(data, 8, 16, 42, 0, 2);
+let c0 = loader_next(c, data);
+var d = loader_new(data, 8, 16, 42, 0, 2);
+let d0 = loader_next(d, data);
+var repro = true;
+for r in 0..8 {
+    repro = repro && c0.x[r, 0] == d0.x[r, 0];
+}
+loader_seek(d, 1, 0);
+let e1 = loader_next(d, data);
+var differs = false;
+for r in 0..8 {
+    differs = differs || e1.x[r, 0] != c0.x[r, 0];
+}
+print("reproducible:", repro, "new order next epoch:", differs);
+
+// Resume: a fresh loader moved to (epoch, step) continues like the original.
+for s in 0..20 {
+    let skip = loader_next(c, data);
+}
+var r2 = loader_new(data, 8, 16, 42, 0, 2);
+loader_seek(r2, c.epoch, c.step);
+let n1 = loader_next(c, data);
+let n2 = loader_next(r2, data);
+var resumed = true;
+for r in 0..8 {
+    resumed = resumed && n1.x[r, 3] == n2.x[r, 3];
+}
+print("resume:", resumed);

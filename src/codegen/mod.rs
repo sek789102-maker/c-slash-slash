@@ -41,6 +41,8 @@ pub struct Options {
     pub nan_check: bool,
     /// Turn off block planning (`--no-plan`): no folding of tensor `let`s, no early frees.
     pub no_plan: bool,
+    /// Time every function and tensor statement (`--profile`).
+    pub profile: bool,
 }
 
 /// Where `@kernel` functions run.
@@ -90,6 +92,8 @@ struct Gen<'a> {
     self_leaf: Option<String>,
     /// Names block planning must not touch in the current function (`None`: no planning).
     plan_skip: Option<std::collections::HashSet<String>>,
+    /// Names of the regions timed by `--profile`, by id.
+    prof: Vec<String>,
 }
 
 /// The program as code generation plans it: single-use tensor `let`s folded into their
@@ -121,6 +125,7 @@ pub fn generate(program: &Program, sources: &SourceMap, opts: &Options) -> Strin
         depth: 0,
         self_leaf: None,
         plan_skip: None,
+        prof: Vec::new(),
     };
     g.program(program);
     g.out

@@ -71,6 +71,34 @@ The formulas follow the papers and match PyTorch's update rules (checked in
 **Schedules** are pure functions of the step: assign one to `opt.lr` every step. A
 resumed run then continues the schedule exactly.
 
+## Data
+
+[`std/data`](stdlib.md#stddata) reads token files in the format nanoGPT and llm.c write
+(little-endian `uint16` or `uint32`, as `numpy.ndarray.tofile` produces) and serves
+batches of next-token windows. The windows are shuffled per epoch from a seed, so a
+run is reproducible; with data-parallel ranks ([performance.md](performance.md)) each
+rank gets its own share of every step; rows are copied by a parallel loop.
+
+```c2
+import "std/data.c2";
+
+var t: tensor<i64, [?]> = zeros(10000);
+for i in 0..10000 {
+    t[i] = i % 500;
+}
+let ok = tokens_save(tokens_from(t, 2), "/tmp/train.bin");
+let data = tokens_open("/tmp/train.bin", 2);   // 2 bytes per token
+var loader = loader_new(data, 8, 64, 1234, 0, 1); // batch 8, context 64, seed, rank 0 of 1
+for step in 0..3 {
+    let b = loader_next(loader, data);           // b.x, b.y: tensor<i64, [8, 64]>
+    print(step, b.x[0, 0], b.y[0, 0]);
+}
+// To resume, save loader.epoch and loader.step; then loader_seek(loader, epoch, step).
+```
+
+For other datasets, `permutation(n, seed, epoch)` gives a reproducible order of `n`
+examples; `take(x, ids)` gathers their rows.
+
 ## Gradient accumulation and clipping
 
 To train with a batch larger than memory allows, average the gradients of several

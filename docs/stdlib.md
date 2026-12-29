@@ -765,6 +765,25 @@ Tensor operations as GPU kernels (matmul, elementwise, RMSNorm, softmax, RoPE, e
 | `fn gpu_rope(x: &device<f32>, rows: i64, heads: i64, dim: i64, pos0: i64, theta: f32)` | Rotary position embedding in place: `x` holds `rows` positions (starting at `pos0`) of `heads` heads of `dim` values, rotated in adjacent pairs with base `theta`. |
 | `fn gpu_embed(table: &device<f32>, ids: &device<i64>, out: &device<f32>, n: i64, dim: i64)` | Rows `ids[0..n]` of the embedding `table` (rows of `dim` values) into `out`. |
 
+## std/data
+
+Training data: token files (uint16 / uint32 `.bin`), shuffled next-token batches, sharding across ranks, parallel batch assembly.
+
+| Declaration | Description |
+|---|---|
+| `struct Tokens { ... }` | A token stream: `len` tokens as little-endian unsigned integers of `width` bytes. |
+| `fn tokens_open(path: str, width: i64) -> Tokens` | Tokens from a file of little-endian unsigned integers, `width` bytes each (2 for vocabularies up to 65 536 tokens, 4 above). A missing file gives 0 tokens. |
+| `fn tokens_from(t: &tensor<i64, [?]>, width: i64) -> Tokens` | Tokens from a tensor, stored with `width` bytes each. |
+| `fn tokens_save(t: &Tokens, path: str) -> bool` | Writes `t` to `path` in the format `tokens_open` reads. |
+| `fn token_at(t: &Tokens, i: i64) -> i64` | Token `i` of `t`. |
+| `struct Batch { ... }` | A batch: `x[b, j]` is a token and `y[b, j]` the one after it. |
+| `struct Loader { ... }` | Batches of `batch` windows of `ctx` tokens. The stream is cut into windows of `ctx` tokens (plus the next one for the targets), visited in a new random order every epoch. With `world` data-parallel ranks, each step takes `batch * world` windows and rank `rank` gets its own `batch` of them; the last incomplete step of an epoch is skipped. `epoch` and `step` can be saved and restored to resume exactly. |
+| `fn permutation(n: i64, seed: u64, epoch: i64) -> tensor<i64, [?]>` | `0..n` in a random order that depends only on `seed` and `epoch`. |
+| `fn loader_new(data: &Tokens, batch: i64, ctx: i64, seed: u64, rank: i64, world: i64) -> Loader` | A loader over `data` for rank `rank` of `world` (0 and 1 without data parallelism). |
+| `fn loader_steps(l: &Loader) -> i64` | Steps per epoch. |
+| `fn loader_seek(l: &mut Loader, epoch: i64, step: i64)` | Moves to `step` of `epoch` (for resuming from a checkpoint). |
+| `fn loader_next(l: &mut Loader, data: &Tokens) -> Batch` | The next batch for this rank; rows are copied in parallel. |
+
 ## std/dist
 
 Multi-process / multi-node data parallelism over TCP: ring all-reduce, broadcast, barrier, sharding.
