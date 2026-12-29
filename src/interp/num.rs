@@ -215,6 +215,12 @@ pub fn math(name: &str, t: Type, x: f64) -> f64 {
             "ceil" => x.ceil(),
             "sigmoid" => 1.0 / (1.0 + (-x).exp()),
             "gelu" => 0.5 * x * (1.0 + (0.7978845608028654 * (x + 0.044715 * x * x * x)).tanh()),
+            "step" => step(x),
+            "sign" => sign(x),
+            "gelu_grad" => {
+                let t = (0.7978845608028654 * (x + 0.044715 * x * x * x)).tanh();
+                0.5 * (1.0 + t) + 0.5 * x * (1.0 - t * t) * 0.7978845608028654 * (1.0 + 0.134145 * x * x)
+            }
             _ => relu(x),
         };
     }
@@ -231,9 +237,33 @@ pub fn math(name: &str, t: Type, x: f64) -> f64 {
         "ceil" => v.ceil(),
         "sigmoid" => 1.0 / (1.0 + fast_exp(-v)),
         "gelu" => 0.5 * v * (1.0 + fast_tanh(0.7978845608_f32 * (v + 0.044715 * v * v * v))),
+        "step" => step(x) as f32,
+        "sign" => sign(x) as f32,
+        "gelu_grad" => {
+            let t = fast_tanh(0.7978845608_f32 * (v + 0.044715 * v * v * v));
+            0.5 * (1.0 + t) + 0.5 * v * (1.0 - t * t) * 0.7978845608_f32 * (1.0 + 0.134145 * v * v)
+        }
         _ => return relu(x),
     };
     round_f(t, r as f64)
+}
+
+fn step(x: f64) -> f64 {
+    if x > 0.0 {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+fn sign(x: f64) -> f64 {
+    if x > 0.0 {
+        1.0
+    } else if x < 0.0 {
+        -1.0
+    } else {
+        0.0
+    }
 }
 
 fn relu(x: f64) -> f64 {

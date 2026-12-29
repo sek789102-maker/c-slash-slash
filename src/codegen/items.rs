@@ -75,6 +75,13 @@ impl Gen<'_> {
         }
         self.indent -= 1;
         self.line("};");
+        // Field visitor for the struct-generic runtime helpers (zeros_like, clone, save, ...).
+        let sn = struct_name(&s.name);
+        let calls: Vec<String> = s.fields.iter().map(|f| format!("f(a.{0}, b.{0}...);", field_name(&f.name))).collect();
+        self.line(&format!(
+            "template <class F, class A, class... B> requires std::is_same_v<std::remove_cv_t<A>, {sn}> inline void c2_zip(F&& f, A& a, B&... b) {{ {} }}",
+            calls.join(" ")
+        ));
     }
 
     fn prototype(&self, f: &FnDecl) -> String {

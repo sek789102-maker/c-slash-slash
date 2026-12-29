@@ -121,6 +121,11 @@ impl<'p> Interp<'p> {
                     }
                 }
             }
+            "save" | "load" if args[1].ty().as_struct().is_some() => {
+                let Value::Str(path) = self.eval(&args[0])? else { return fail("expected a path") };
+                let ok = if name == "save" { self.save_struct(&path, &args[1])? } else { self.load_struct(&path, &args[1])? };
+                Value::S(Scalar::B(ok))
+            }
             "save" | "load" => {
                 let Value::Str(path) = self.eval(&args[0])? else { return fail("expected a path") };
                 let x = self.tensor_of(&args[1])?;
@@ -161,7 +166,7 @@ impl<'p> Interp<'p> {
         }))
     }
 
-    fn map_path(&self, path: &str) -> std::path::PathBuf {
+    pub(super) fn map_path(&self, path: &str) -> std::path::PathBuf {
         match path.strip_prefix("/tmp/") {
             Some(rest) => self.opts.tmp_dir.clone().unwrap_or_else(std::env::temp_dir).join(rest),
             None => path.into(),

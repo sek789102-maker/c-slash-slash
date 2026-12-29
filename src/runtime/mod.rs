@@ -6,6 +6,7 @@
 //! thread pool), `tensor` (storage, views, slicing, I/O), `gemm`, `nn`, `gpu`.
 
 mod core;
+mod ext;
 mod gemm;
 mod gpu;
 mod nn;
@@ -21,6 +22,7 @@ pub fn prelude(cuda: bool) -> String {
     s.push_str(tensor::TENSOR);
     s.push_str(gemm::GEMM);
     s.push_str(nn::NN);
+    s.push_str(ext::EXT);
     s.push_str(if cuda { gpu::GPU_CUDA } else { gpu::GPU_EMU });
     s.push_str("// ---- end prelude ----\n");
     s

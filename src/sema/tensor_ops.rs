@@ -122,7 +122,14 @@ pub(super) fn check(s: &mut Sema, name: &str, args: &mut [Expr], expected: Optio
             s.arity(name, args, 2, span)?;
             let t = s.expr(&mut args[0], None)?;
             expect_type(Type::STR, t, args[0].span)?;
-            tensor_arg(s, &mut args[1], name, name == "load")?;
+            // A struct is saved / loaded field by field (checkpoints of models and optimizers).
+            let st = if name == "load" { s.place_access(&mut args[1], Access::WriteElem)? } else { s.expr(&mut args[1], None)? };
+            if st.as_struct().is_some() && s.is_data(st) {
+                return Ok(Type::BOOL);
+            }
+            if !st.is_tensor() {
+                return err(format!("`{name}` needs a tensor or a struct of numbers and tensors, found `{st}`"), args[1].span);
+            }
             Ok(Type::BOOL)
         }
         "vload" | "vstore" => {

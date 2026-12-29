@@ -1,0 +1,61 @@
+// v0.6 value utilities, struct checkpoints, bytes/files, bit casts, tape, new math.
+// expect: z 0.0 c 6.0 2 f 2.5
+// expect: reshape 6.0 4 77.0
+// expect: numel 10 6
+// expect: flatten 10 1.0 0.5 2.5 7.0
+// expect: unflatten 6.0 2.5 7.0 0
+// expect: ckpt true true 3 6.0 1.5 7.0 3
+// expect: hello, C//
+// expect: hello
+// expect: file true 3 97 99
+// expect: bits 1065353216 1.0 15872
+// expect: tape 3
+// expect: pop 42 5.0 3.5 0
+// expect: math 0.0 -1.0 1.0 0.5 0.8673699035346424
+// expect: rank5 4.0 12 4.0
+struct P { w: tensor<f32, [?, ?]>, b: tensor<f32, [3]>, s: f32, n: i64 }
+
+let x: tensor<f32, [2, 3]> = [1, 2, 3, 4, 5, 6];
+let z = zeros_like(x);
+let c = clone(x[0..2, 1..3]);
+let f = full_like(x, 2.5);
+print("z", z[1, 2], "c", c[1, 1], shape(c, 1), "f", f[0, 0]);
+let r = reshape(x, 3, 2);
+let r2 = reshape(x @ transpose(x), -1);
+print("reshape", r[2, 1], shape(r2, 0), r2[3]);
+var p = P { w: reshape(clone(x), 3, 2), b: [0.5, 1.5, 2.5], s: 7.0, n: 3 };
+print("numel", numel(p), numel(x));
+let fl = flatten(p);
+print("flatten", shape(fl, 0), fl[0], fl[6], fl[8], fl[9]);
+var q = zeros_like(p);
+unflatten(q, fl);
+print("unflatten", q.w[2, 1], q.b[2], q.s, q.n);
+let ok = save("/tmp/c2_ext_p.bin", p);
+var p2 = P { w: zeros(1, 1), b: [0, 0, 0], s: 0.0, n: 0 };
+let ok2 = load("/tmp/c2_ext_p.bin", p2);
+print("ckpt", ok, ok2, shape(p2.w, 0), p2.w[2, 1], p2.b[1], p2.s, p2.n);
+var buf: tensor<u8, [?]> = bytes("hello, C//\n");
+print_text(buf);
+resize(buf, 5);
+print_text(buf);
+print("");
+let wok = write_file("/tmp/c2_ext.txt", bytes("abc"));
+let back = read_file("/tmp/c2_ext.txt");
+print("file", wok, shape(back, 0), back[0], back[2]);
+let bits = to_bits(1.0 as f32);
+let fb: f32 = from_bits(bits);
+let hb = to_bits(1.5 as f16);
+print("bits", bits, fb, hb);
+__tape_push(3.5 as f32);
+__tape_push(clone(x));
+__tape_push(42);
+print("tape", __tape_len());
+let ti: i64 = __tape_pop();
+let tt: tensor<f32, [2, 3]> = __tape_pop();
+let tf: f32 = __tape_pop();
+print("pop", ti, tt[1, 1], tf, __tape_len());
+let g = gelu_grad(x - 3.0);
+print("math", step(-1.0), sign(-2.0), step(x - 3.0)[1, 0], g[0, 2], gelu_grad(0.5));
+var t5: tensor<f32, [?, ?, ?, ?, ?]> = zeros(2, 1, 2, 1, 3);
+t5[1, 0, 1, 0, 2] = 4.0;
+print("rank5", sum(t5), numel(t5), reshape(t5, 12)[11]);

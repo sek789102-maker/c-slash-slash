@@ -105,7 +105,7 @@ pub fn float_literal(v: f64, ty: Type) -> String {
 /// A unary math builtin applied to `arg` of scalar type `t`.
 pub fn math_call(name: &str, t: Type, arg: &str) -> String {
     match name {
-        "relu" | "gelu" | "sigmoid" => format!("c2rt::{name}({arg})"),
+        "relu" | "gelu" | "sigmoid" | "step" | "sign" | "gelu_grad" => format!("c2rt::{name}({arg})"),
         _ if t.is_half() => format!("static_cast<{}>(std::{name}(static_cast<float>({arg})))", cpp_type(t)),
         _ => format!("std::{name}({arg})"),
     }

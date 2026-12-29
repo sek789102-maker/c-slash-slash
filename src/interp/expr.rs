@@ -23,7 +23,7 @@ fn needs_copy(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Var(_) => !matches!(e.ty().as_tensor(), Some((_, _, Storage::Heap))),
         ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Unary(UnOp::Deref, _) => true,
-        ExprKind::Call(name, _) => name == "transpose",
+        ExprKind::Call(..) => matches!(e.ty().as_tensor(), Some((_, _, Storage::View))),
         _ => false,
     }
 }
@@ -231,7 +231,7 @@ impl<'p> Interp<'p> {
     }
 
     /// Copies the inline parts of a value (inline tensors, also inside structs).
-    fn deep_copy(&self, v: Value, t: Type) -> Value {
+    pub(super) fn deep_copy(&self, v: Value, t: Type) -> Value {
         match v {
             Value::T(x) if matches!(t.as_tensor(), Some((_, _, Storage::Inline))) => Value::T(x.copy()),
             Value::Struct(fields) => {

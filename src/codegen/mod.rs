@@ -6,6 +6,7 @@
 //! `tensor.rs` (tensor values, conversions, stores), `kernels.rs` (IR plan → loops/GEMM).
 
 mod expr;
+mod ext;
 mod items;
 mod kernels;
 mod loops;

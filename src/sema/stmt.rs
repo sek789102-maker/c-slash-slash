@@ -305,7 +305,7 @@ pub(super) fn view_of_storage(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Var(_) | ExprKind::Unary(crate::ast::UnOp::Deref, _) => true,
         ExprKind::Field(b, _) | ExprKind::Index(b, _) => view_of_storage(b),
-        ExprKind::Call(name, args) if name == "transpose" => view_of_storage(&args[0]),
+        ExprKind::Call(name, args) if name == "transpose" || name == "reshape" => view_of_storage(&args[0]),
         _ => false,
     }
 }

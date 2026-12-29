@@ -10,8 +10,9 @@ use crate::types::Type;
 
 /// Scalar math builtins taking one float (`f16`..`f64`) and returning the same type.
 /// They also apply elementwise to tensors.
-pub const UNARY_MATH: &[&str] =
-    &["sqrt", "exp", "log", "tanh", "sin", "cos", "round", "floor", "ceil", "sigmoid", "relu", "gelu"];
+pub const UNARY_MATH: &[&str] = &[
+    "sqrt", "exp", "log", "tanh", "sin", "cos", "round", "floor", "ceil", "sigmoid", "relu", "gelu", "step", "sign", "gelu_grad",
+];
 
 const SCALAR: &[&str] = &["now", "threads", "abs", "min", "max", "fma", "exit", "cstr", "mmio_sim"];
 const ATOMIC: &[&str] = &["atomic_load", "atomic_store", "atomic_add", "atomic_sub", "atomic_cas"];
@@ -28,6 +29,7 @@ pub fn builtin_names() -> impl Iterator<Item = &'static str> {
         .chain(GPU.iter().copied())
         .chain(GPU_IDS.iter().copied())
         .chain(super::tensor::TENSOR_BUILTINS.iter().copied())
+        .chain(super::ext::EXT_BUILTINS.iter().copied())
 }
 
 /// Names that user functions may not take.
@@ -39,6 +41,7 @@ pub fn is_reserved(name: &str) -> bool {
         || GPU.contains(&name)
         || GPU_IDS.contains(&name)
         || super::tensor::TENSOR_BUILTINS.contains(&name)
+        || super::ext::EXT_BUILTINS.contains(&name)
 }
 
 impl Sema {
@@ -59,6 +62,9 @@ impl Sema {
             return Ok(sig.ret);
         }
         if let Some(t) = self.tensor_builtin(name, args, expected, span)? {
+            return Ok(t);
+        }
+        if let Some(t) = self.ext_builtin(name, args, expected, span)? {
             return Ok(t);
         }
         if GPU_IDS.contains(&name) {

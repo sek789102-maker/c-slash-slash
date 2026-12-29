@@ -83,7 +83,7 @@ pub fn sum_axis(x: &Tensor, axis: usize, from: Type, acc: Type) -> R<Tensor> {
     Ok(Tensor::from_vec(rest.dims, out))
 }
 
-fn f16_bits(x: f64) -> u16 {
+pub(super) fn f16_bits(x: f64) -> u16 {
     let (sign, a) = (if x.is_sign_negative() { 0x8000u16 } else { 0 }, x.abs());
     if a.is_nan() {
         return 0x7e00;
@@ -99,7 +99,7 @@ fn f16_bits(x: f64) -> u16 {
     sign | (((e + 15) as u16) << 10) | m
 }
 
-fn f16_value(b: u16) -> f64 {
+pub(super) fn f16_value(b: u16) -> f64 {
     let sign = if b & 0x8000 != 0 { -1.0 } else { 1.0 };
     let (e, m) = (((b >> 10) & 0x1f) as i32, (b & 0x3ff) as f64);
     sign * match e {
@@ -110,7 +110,7 @@ fn f16_value(b: u16) -> f64 {
     }
 }
 
-fn encode(elem: Type, s: Scalar, out: &mut Vec<u8>) {
+pub(super) fn encode(elem: Type, s: Scalar, out: &mut Vec<u8>) {
     match elem {
         Type::F64 => out.extend(s.f().to_le_bytes()),
         Type::F32 => out.extend((s.f() as f32).to_le_bytes()),
@@ -123,7 +123,7 @@ fn encode(elem: Type, s: Scalar, out: &mut Vec<u8>) {
     }
 }
 
-fn decode(elem: Type, b: &[u8]) -> Scalar {
+pub(super) fn decode(elem: Type, b: &[u8]) -> Scalar {
     let mut w = [0u8; 8];
     w[..b.len()].copy_from_slice(b);
     let raw = u64::from_le_bytes(w);

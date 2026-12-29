@@ -8,6 +8,7 @@
 
 mod call;
 mod expr;
+mod ext;
 mod items;
 mod place;
 mod stmt;
@@ -17,6 +18,7 @@ mod tensor_ops;
 mod tests;
 
 pub use call::{builtin_names, UNARY_MATH};
+pub use ext::{bits_type, owned, EXT_BUILTINS};
 
 use crate::ast::{DimExpr, LoopMode, Program, TypeExpr};
 use crate::diagnostics::{err, Result};
@@ -27,7 +29,7 @@ use std::collections::HashMap;
 /// Tensors declared inside functions or blocks live on the stack; bigger ones must be
 /// top-level (static storage) or dynamic (heap).
 pub const MAX_STACK_TENSOR_BYTES: u64 = 256 * 1024;
-pub const MAX_RANK: usize = 4;
+pub const MAX_RANK: usize = 5;
 
 #[derive(Debug, Clone)]
 pub struct FnSig {

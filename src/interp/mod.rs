@@ -6,6 +6,7 @@
 
 mod call;
 mod expr;
+mod ext;
 mod nn;
 pub mod num;
 mod place;
@@ -115,7 +116,7 @@ fn run_here(program: &Program, sources: &SourceMap, opts: &Options) -> Outcome {
             (Some(text), 101)
         }
     };
-    Outcome { stdout: it.out, error, exit_code }
+    Outcome { stdout: String::from_utf8_lossy(&it.out).into_owned(), error, exit_code }
 }
 
 /// How a statement finished.
@@ -151,7 +152,9 @@ struct Interp<'p> {
     current: Option<&'p FnDecl>,
     kctx: Option<KCtx>,
     mmio: Option<Buf>,
-    out: String,
+    out: Vec<u8>,
+    /// Autodiff tape (`__tape_push` / `__tape_pop`).
+    tape: Vec<Value>,
     opts: &'p Options,
     start: std::time::Instant,
 }
@@ -175,7 +178,8 @@ impl<'p> Interp<'p> {
             current: None,
             kctx: None,
             mmio: None,
-            out: String::new(),
+            out: Vec::new(),
+            tape: Vec::new(),
             opts,
             start: std::time::Instant::now(),
         }
@@ -194,7 +198,11 @@ impl<'p> Interp<'p> {
     }
 
     fn emit(&mut self, text: &str) -> R<()> {
-        self.out.push_str(text);
+        self.emit_bytes(text.as_bytes())
+    }
+
+    fn emit_bytes(&mut self, bytes: &[u8]) -> R<()> {
+        self.out.extend_from_slice(bytes);
         if self.out.len() > self.opts.max_output {
             return fail("output limit reached");
         }

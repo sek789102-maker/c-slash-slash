@@ -132,6 +132,10 @@ impl Gen<'_> {
         let mut parts = Vec::new();
         for (fname, fty) in &decl {
             let code = match fields.iter().find(|(n, _)| n == fname) {
+                Some((_, Expr { kind: ExprKind::ArrayLit(items), .. })) => {
+                    let items: Vec<String> = items.iter().map(|i| self.expr(i)).collect();
+                    format!("{}{{{{{}}}}}", cpp_type(*fty), items.join(", "))
+                }
                 Some((_, v)) => self.convert(v, *fty),
                 None => format!("{}{{}}", cpp_type(*fty)),
             };
@@ -164,6 +168,9 @@ impl Gen<'_> {
             }
             let f = if sig.is_extern { format!("c2x_{name}") } else { fn_name(name) };
             return format!("{f}({})", codes.join(", "));
+        }
+        if let Some(code) = self.ext_call(name, args, e) {
+            return code;
         }
         let t = e.ty();
         let loc = self.loc(e.span);
@@ -224,6 +231,9 @@ impl Gen<'_> {
             "to_host" => format!("c2rt::to_host({}, {}, {loc})", arg(self, 0), arg(self, 1)),
             "shape" => format!("c2rt::dim({}, {})", arg(self, 0), arg(self, 1)),
             "sum" => format!("c2rt::sum_all<{}>(c2rt::view({}))", cpp_type(t), arg(self, 0)),
+            "save" | "load" if args[1].ty().as_struct().is_some() => {
+                format!("c2rt::{name}_struct({}, {})", arg(self, 0), arg(self, 1))
+            }
             "save" | "load" => format!("c2rt::{name}({}, {})", arg(self, 0), arg(self, 1)),
             "vload" => format!("c2rt::vload<{}>(({}).d + ({}))", cpp_type(t), arg(self, 0), arg(self, 1)),
             "vstore" => format!("c2rt::vstore(({}).d + ({}), {})", arg(self, 0), arg(self, 1), arg(self, 2)),
