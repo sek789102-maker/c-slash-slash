@@ -15,6 +15,7 @@ mod items;
 mod model;
 mod place;
 mod stmt;
+mod sys;
 mod tensor;
 mod tensor_ops;
 #[cfg(test)]
@@ -24,6 +25,7 @@ pub use ad::{ref_to, wrapper_name, wrapper_param, AD_BUILTINS};
 pub use call::{builtin_names, UNARY_MATH};
 pub use ext::{bits_type, owned, EXT_BUILTINS};
 pub use model::MODEL_BUILTINS;
+pub use sys::{is_net, SYS_BUILTINS};
 
 use crate::ast::{DimExpr, LoopMode, Program, TypeExpr};
 use crate::diagnostics::{err, Result};

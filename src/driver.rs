@@ -245,6 +245,7 @@ pub fn supports_openmp(cxx: &str) -> bool {
 /// parallel backend used.
 pub fn build_file(input: &Path, output: &Path, opts: &BuildOptions) -> Result<&'static str, String> {
     let code = compile_to_cpp(input, &opts.codegen)?;
+    let net = code.contains("c2rt::tcp_");
     let cuda = opts.codegen.cuda;
     let ext = if cuda { "cu" } else { "cpp" };
     let src_path = if opts.keep_cpp || cuda { output.with_extension(ext) } else { temp_path(output, ext) };
@@ -281,6 +282,9 @@ pub fn build_file(input: &Path, output: &Path, opts: &BuildOptions) -> Result<&'
     cmd.arg(&src_path).arg("-o").arg(output);
     for lib in &opts.libs {
         cmd.arg(format!("-l{lib}"));
+    }
+    if cfg!(windows) && !cuda && net {
+        cmd.arg("-lws2_32");
     }
     let result = cmd.output();
     if !opts.keep_cpp && !cuda {

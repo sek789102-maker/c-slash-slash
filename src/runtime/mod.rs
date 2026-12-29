@@ -12,7 +12,10 @@ mod gpu;
 mod model;
 mod nn;
 mod pool;
+mod sys;
 mod tensor;
+
+pub use sys::NET;
 
 /// Builds the prelude. `cuda` selects the CUDA flavour of the GPU section.
 pub fn prelude(cuda: bool) -> String {
@@ -25,6 +28,7 @@ pub fn prelude(cuda: bool) -> String {
     s.push_str(nn::NN);
     s.push_str(model::MODEL);
     s.push_str(ext::EXT);
+    s.push_str(sys::SYS);
     s.push_str(if cuda { gpu::GPU_CUDA } else { gpu::GPU_EMU });
     s.push_str("// ---- end prelude ----\n");
     s

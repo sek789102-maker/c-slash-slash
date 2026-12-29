@@ -155,9 +155,13 @@ impl Gen<'_> {
                     } else {
                         c
                     }
-                } else if let Some((inner, _)) = p.as_ref() {
+                } else if let Some((inner, mutable)) = p.as_ref() {
                     let c = self.expr(a);
-                    if inner.is_tensor() {
+                    let strided = |t: Type| t.as_tensor().is_some_and(|(_, _, s)| s == Storage::View);
+                    if inner.is_tensor() && !strided(inner) && a.ty.is_some_and(strided) {
+                        // The callee indexes its parameter as contiguous; a view may not be.
+                        format!("c2rt::dense(c2rt::view({c}), {mutable})")
+                    } else if inner.is_tensor() {
                         format!("c2rt::view({c})")
                     } else if crate::ir::is_place(a) {
                         c
@@ -174,6 +178,9 @@ impl Gen<'_> {
             return format!("{f}({})", codes.join(", "));
         }
         if let Some(code) = self.ext_call(name, args, e) {
+            return code;
+        }
+        if let Some(code) = self.sys_call(name, args) {
             return code;
         }
         if let Some(code) = self.model_call(name, args, e) {

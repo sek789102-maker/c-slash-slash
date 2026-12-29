@@ -54,7 +54,13 @@ impl Sema {
                 if let Some(els) = els {
                     self.scoped_block(els)?;
                 }
-                self.restore_moved(&after_then, true);
+                // A branch that always returns does not reach the code after the `if`,
+                // so its moves do not count there.
+                let then_returns = super::items::returns(then);
+                if !then_returns {
+                    let else_returns = els.as_deref().is_some_and(super::items::returns);
+                    self.restore_moved(&after_then, !else_returns);
+                }
                 Ok(())
             }
             Stmt::While { cond, body, .. } => {

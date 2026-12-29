@@ -1,0 +1,118 @@
+// std/sample.c2, std/batch.c2, std/constrain.c2: speculative decoding (greedy is exact; sampling
+// keeps the target's distribution), continuous batching, JSON-constrained generation.
+// expect: greedy speculative == greedy: true 64 3 17 22 22
+// expect: self-draft accepts all: 16 16 5
+// expect: sampling keeps the target distribution: true true true 1200
+// expect: continuous batching == one at a time: true 23 49
+// expect: constrained output parses: 30 of 30, at most 24 tokens
+import "std/batch.c2";
+import "std/constrain.c2";
+import "std/json.c2";
+var r = rng_new(5);
+let target = llm_random(r, 12, 32, 2, 4, 2, 48);
+var draft = llm_random(r, 12, 16, 1, 2, 1, 24);
+var prompt: tensor<i64, [?]> = zeros(3);
+prompt[0] = 1;
+prompt[1] = 5;
+prompt[2] = 9;
+// Greedy: speculative == plain.
+var c0 = llm_cache(target, 1, 64, false, 0);
+var rr = rng_new(1);
+let plain = generate(target, c0, prompt, 20, greedy(), rr);
+var tc = llm_cache(target, 1, 64, false, 0);
+var dc = llm_cache(draft, 1, 64, false, 0);
+let sp = speculate(target, tc, draft, dc, prompt, 20, 4, greedy(), rr);
+var same = true;
+for i in 0..20 {
+    same = same && plain[i] == sp.tokens[i];
+}
+print("greedy speculative == greedy:", same, sp.drafted, sp.accepted, sp.target_passes, tc.len[0], dc.len[0]);
+// A draft equal to the target accepts everything.
+var tc2 = llm_cache(target, 1, 64, false, 0);
+var dc2 = llm_cache(target, 1, 64, false, 0);
+let sp2 = speculate(target, tc2, target, dc2, prompt, 20, 4, greedy(), rr);
+print("self-draft accepts all:", sp2.drafted, sp2.accepted, sp2.target_passes);
+// Sampling: the second token's distribution matches the target's.
+let s = Sampler { temp: 1.0, top_k: 0, top_p: 1.0 };
+let l0 = llm_logits(target, prompt);
+let first = token_probs(l0[2, ..], s);
+var exact: tensor<f32, [?]> = zeros(12);
+var ext: tensor<i64, [?]> = zeros(4);
+for i in 0..3 {
+    ext[i] = prompt[i];
+}
+for t in 0..12 {
+    ext[3] = t;
+    let lt = llm_logits(target, ext);
+    exact = exact + first[t] * token_probs(lt[3, ..], s);
+}
+var hist: tensor<f32, [?]> = zeros(12);
+var plainh: tensor<f32, [?]> = zeros(12);
+let trials = 600;
+var acc: i64 = 0;
+var dr: i64 = 0;
+for i in 0..trials {
+    var a = llm_cache(target, 1, 16, false, 0);
+    var b = llm_cache(draft, 1, 16, false, 0);
+    let g = speculate(target, a, draft, b, prompt, 2, 2, s, r);
+    hist[g.tokens[1]] += 1.0;
+    acc += g.accepted;
+    dr += g.drafted;
+    var c = llm_cache(target, 1, 16, false, 0);
+    let h = generate(target, c, prompt, 2, s, r);
+    plainh[h[1]] += 1.0;
+}
+let tv = sum(relu(hist / trials as f32 - exact));
+let tvp = sum(relu(plainh / trials as f32 - exact));
+print("sampling keeps the target distribution:", tv < 0.08, tvp < 0.08, acc > 0, dr);
+var br = rng_new(5);
+let bm = llm_random(br, 30, 32, 2, 4, 2, 48);
+var bt = batch_new(2, 3, 16, -1);
+var bc = llm_cache(bm, 2, 32, false, 0);
+var blens: tensor<i64, [?]> = zeros(5);
+blens[0] = 1;
+blens[1] = 7;
+blens[2] = 4;
+blens[3] = 2;
+blens[4] = 5;
+var bnews: tensor<i64, [?]> = zeros(5);
+for q in 0..5 {
+    var bp: tensor<i64, [?]> = zeros(blens[q]);
+    for j in 0..blens[q] {
+        bp[j] = (q * 11 + j * 3 + 1) % 30;
+    }
+    bnews[q] = 3 + 2 * q;
+    let id = batch_add(bt, bp, bnews[q], greedy());
+}
+let bsteps = batch_run(bm, bc, bt, br);
+var bsame = true;
+for q in 0..5 {
+    let bp = clone(bt.prompts[bt.starts[q]..bt.starts[q + 1]]);
+    var c1 = llm_cache(bm, 1, 32, false, 0);
+    let want = generate(bm, c1, bp, bnews[q], greedy(), br);
+    let got = batch_tokens(bt, q);
+    bsame = bsame && shape(got, 0) == bnews[q] && batch_done(bt, q);
+    for j in 0..bnews[q] {
+        bsame = bsame && got[j] == want[j];
+    }
+}
+print("continuous batching == one at a time:", bsame, bsteps, bt.rows);
+let corpus = bytes("{\"name\": \"cat\", \"age\": 3, \"tags\": [\"a\", \"b\"], \"ok\": true}\n{\"name\": \"dog\", \"age\": 12, \"tags\": [], \"ok\": false, \"n\": null}\n");
+let jtok = bpe_train(corpus, 300);
+var jr = rng_new(9);
+let jm = llm_random(jr, bpe_vocab(jtok), 32, 1, 2, 1, 32);
+var jprompt: tensor<i64, [?]> = zeros(1);
+jprompt[0] = 123;
+var jvalid: i64 = 0;
+var jlongest: i64 = 0;
+for trial in 0..30 {
+    var jc = llm_cache(jm, 1, 64, false, 0);
+    let js = Sampler { temp: 1.2, top_k: 0, top_p: 1.0 };
+    let jids = generate_json(jm, jc, jtok, jprompt, 24, true, js, jr);
+    let jtext = bpe_decode(jtok, jids);
+    if json_valid(jtext) {
+        jvalid += 1;
+    }
+    jlongest = max(jlongest, shape(jids, 0));
+}
+print("constrained output parses:", jvalid, "of 30, at most", jlongest, "tokens");

@@ -1,0 +1,60 @@
+// std/bpe_gguf.c2 and std/pretok.c2: GGUF tokenizers against Hugging Face `tokenizers`,
+// writing them back, and exporting a tokenizer trained by std/bpe.c2.
+// expect: gpt2: 600 343 10 of 10 match tokenizers
+// expect: llama3: 600 343 10 of 10 match tokenizers
+// expect: true
+// expect: round trip: 2 10
+// expect: true
+// expect: trained: 266 116 bytes -> 74 tokens, reloaded identical: true
+import "std/bpe_gguf.c2";
+// Tokenizers trained by Hugging Face `tokenizers` (GPT-2 and Llama 3 pre-tokenizers), in
+// llama.cpp's GGUF form, with test strings (ASCII, Thai, Japanese, emoji, Unicode spaces)
+// and the ids `tokenizers` gives them (scripts/gen_reference_files.py).
+fn agree(b: &Bpe, g: &Gguf) -> i64 {
+    let texts = gguf_arr_offsets(g, "test.text");
+    let lens = gguf_arr_f32(g, "test.lens");
+    let want = gguf_arr_f32(g, "test.ids");
+    var at: i64 = 0;
+    var good: i64 = 0;
+    for i in 0..shape(texts, 0) {
+        let t = bytes_slice(g.data, texts[i] + 8, texts[i] + 8 + le_i64(g.data, texts[i]));
+        let ids = bpe_encode(b, t);
+        let n = lens[i] as i64;
+        var same = shape(ids, 0) == n;
+        for j in 0..min(shape(ids, 0), n) {
+            same = same && ids[j] == want[at + j] as i64;
+        }
+        let back = bpe_decode(b, ids);
+        if same && shape(back, 0) == shape(t, 0) && bytes_eq(back, 0, shape(t, 0), t) {
+            good += 1;
+        }
+        at += n;
+    }
+    return good;
+}
+let g1 = gguf_open("tests/data/tok_gpt2.gguf");
+let g2 = gguf_open("tests/data/tok_llama.gguf");
+let t1 = bpe_from_gguf(g1);
+let t2 = bpe_from_gguf(g2);
+print("gpt2:", bpe_vocab(t1), shape(t1.left, 0), agree(t1, g1), "of", gguf_arr_len(g1, "test.text"), "match tokenizers");
+print("llama3:", bpe_vocab(t2), shape(t2.left, 0), agree(t2, g2), "of", gguf_arr_len(g2, "test.text"), "match tokenizers");
+// Written back by std/bpe_gguf and read again: the same tokenizer.
+var w = gguf_writer();
+bpe_to_gguf(w, t2);
+print(gguf_save(w, "target/tok-test.gguf"));
+let t3 = bpe_from_gguf(gguf_open("target/tok-test.gguf"));
+print("round trip:", t3.pre, agree(t3, g2));
+// A tokenizer trained here, exported and reloaded.
+let corpus = bytes("ภาษา C// เร็ว แรง และอ่านง่าย. It's fast, it's small: 1234567 tokens/s!\n");
+let mine = bpe_train(corpus, 280);
+var w2 = gguf_writer();
+bpe_to_gguf(w2, mine);
+print(gguf_save(w2, "target/tok-mine.gguf"));
+let back = bpe_from_gguf(gguf_open("target/tok-mine.gguf"));
+let a = bpe_encode(mine, corpus);
+let b = bpe_encode(back, corpus);
+var same = shape(a, 0) == shape(b, 0);
+for i in 0..min(shape(a, 0), shape(b, 0)) {
+    same = same && a[i] == b[i];
+}
+print("trained:", bpe_vocab(back), shape(corpus, 0), "bytes ->", shape(a, 0), "tokens, reloaded identical:", same);

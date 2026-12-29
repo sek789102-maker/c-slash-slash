@@ -1,0 +1,242 @@
+// std/safetensors.c2 — read and write `.safetensors` files (Hugging Face).
+//
+// The format: an 8-byte little-endian header length, a JSON header mapping each tensor
+// name to `{"dtype", "shape", "data_offsets"}`, then the raw little-endian data. Reading
+// keeps the file's bytes and decodes a tensor when asked (F32, F16, BF16, F64, I8, U8,
+// I32, I64 to f32); writing produces files the reference `safetensors` library loads.
+
+import "std/binary.c2";
+import "std/json.c2";
+
+/// An opened file: `ok` is false if it could not be read or parsed.
+struct SafeTensors {
+    ok: bool,
+    data: tensor<u8, [?]>,
+    head: tensor<u8, [?]>,
+    base: i64,
+}
+
+/// Opens and validates `path`.
+fn st_open(path: str) -> SafeTensors {
+    let data = read_file(path);
+    var n: i64 = -1;
+    if shape(data, 0) >= 8 {
+        n = le_i64(data, 0);
+    }
+    var ok = n > 0 && 8 + n <= shape(data, 0);
+    if !ok {
+        n = 0;
+    }
+    let head = bytes_slice(data, 8, 8 + n);
+    ok = ok && json_valid(head) && head[json_ws(head, 0)] == 123;
+    return SafeTensors { ok: ok, data: data, head: head, base: 8 + n };
+}
+
+/// The number of tensors (`__metadata__` is not counted).
+fn st_count(f: &SafeTensors) -> i64 {
+    var n: i64 = 0;
+    for k in 0..json_len(f.head, 0) {
+        if !bytes_at(f.head, json_item(f.head, 0, k), "\"__metadata__\"") {
+            n += 1;
+        }
+    }
+    return n;
+}
+
+/// The name of tensor `k` (in file order).
+fn st_name(f: &SafeTensors, k: i64) -> tensor<u8, [?]> {
+    var i: i64 = 0;
+    for m in 0..json_len(f.head, 0) {
+        let at = json_item(f.head, 0, m);
+        if !bytes_at(f.head, at, "\"__metadata__\"") {
+            if i == k {
+                return json_str(f.head, at);
+            }
+            i += 1;
+        }
+    }
+    return zeros(0);
+}
+
+/// The header entry of tensor `name`, or -1.
+fn st_find(f: &SafeTensors, name: str) -> i64 {
+    return json_get(f.head, 0, name);
+}
+
+/// The rank of tensor `name` (-1 if absent).
+fn st_rank(f: &SafeTensors, name: str) -> i64 {
+    return json_len(f.head, json_get(f.head, st_find(f, name), "shape"));
+}
+
+/// Size `axis` of tensor `name` (-1 if absent).
+fn st_dim(f: &SafeTensors, name: str, axis: i64) -> i64 {
+    let sh = json_get(f.head, st_find(f, name), "shape");
+    return json_int(f.head, json_item(f.head, sh, axis), -1);
+}
+
+/// The element count of tensor `name` (-1 if absent).
+fn st_numel(f: &SafeTensors, name: str) -> i64 {
+    let r = st_rank(f, name);
+    if r < 0 {
+        return -1;
+    }
+    var n: i64 = 1;
+    for a in 0..r {
+        n = n * st_dim(f, name, a);
+    }
+    return n;
+}
+
+/// The element size in bytes of a dtype name, or 0 if unsupported.
+fn st_dtype_size(dt: &tensor<u8, [?]>) -> i64 {
+    if bytes_eq(dt, 0, shape(dt, 0), bytes("F32")) || bytes_eq(dt, 0, shape(dt, 0), bytes("I32")) {
+        return 4;
+    }
+    if bytes_eq(dt, 0, shape(dt, 0), bytes("F16")) || bytes_eq(dt, 0, shape(dt, 0), bytes("BF16")) {
+        return 2;
+    }
+    if bytes_eq(dt, 0, shape(dt, 0), bytes("F64")) || bytes_eq(dt, 0, shape(dt, 0), bytes("I64")) {
+        return 8;
+    }
+    if bytes_eq(dt, 0, shape(dt, 0), bytes("I8")) || bytes_eq(dt, 0, shape(dt, 0), bytes("U8")) {
+        return 1;
+    }
+    return 0;
+}
+
+/// Tensor `name` as flat f32 values in row-major order (empty if absent, of an
+/// unsupported dtype, or if its byte range does not match its shape).
+fn st_f32(f: &SafeTensors, name: str) -> tensor<f32, [?]> {
+    let e = st_find(f, name);
+    let dt = json_str(f.head, json_get(f.head, e, "dtype"));
+    let size = st_dtype_size(dt);
+    let off = json_get(f.head, e, "data_offsets");
+    let begin = f.base + json_int(f.head, json_item(f.head, off, 0), -1);
+    let end = f.base + json_int(f.head, json_item(f.head, off, 1), -1);
+    let n = st_numel(f, name);
+    var out: tensor<f32, [?]> = zeros(0);
+    if e < 0 || size == 0 || n < 0 || end - begin != n * size || begin < f.base || end > shape(f.data, 0) {
+        return out;
+    }
+    resize(out, n);
+    let d = dt[0];
+    for i in 0..n {
+        let at = begin + i * size;
+        if d == 70 && size == 4 {
+            out[i] = le_f32(f.data, at);
+        } else if d == 70 && size == 2 {
+            out[i] = le_f16(f.data, at);
+        } else if d == 66 {
+            out[i] = le_bf16(f.data, at);
+        } else if d == 70 {
+            out[i] = le_f64(f.data, at) as f32;
+        } else if size == 1 && d == 73 {
+            out[i] = (f.data[at] as i8) as f32;
+        } else if size == 1 {
+            out[i] = f.data[at] as f32;
+        } else if size == 4 {
+            out[i] = le_i32(f.data, at) as f32;
+        } else {
+            out[i] = le_i64(f.data, at) as f32;
+        }
+    }
+    return out;
+}
+
+/// Tensor `name` as a matrix (a rank-1 tensor becomes one row).
+fn st_matrix(f: &SafeTensors, name: str) -> tensor<f32, [?, ?]> {
+    let v = st_f32(f, name);
+    let rows = st_dim(f, name, 0);
+    if st_rank(f, name) == 2 && shape(v, 0) > 0 {
+        return reshape(v, rows, st_dim(f, name, 1));
+    }
+    return reshape(v, 1, shape(v, 0));
+}
+
+/// The `__metadata__` value of `key` (empty if absent).
+fn st_meta(f: &SafeTensors, key: str) -> tensor<u8, [?]> {
+    return json_str(f.head, json_get(f.head, json_get(f.head, 0, "__metadata__"), key));
+}
+
+/// A file being written: header JSON and data so far.
+struct StWriter {
+    head: Buf,
+    data: Buf,
+    count: i64,
+    meta: Buf,
+}
+
+/// An empty file.
+fn st_writer() -> StWriter {
+    return StWriter { head: buf_new(), data: buf_new(), count: 0, meta: buf_new() };
+}
+
+/// Adds a string to `__metadata__`.
+fn st_add_meta(w: &mut StWriter, key: str, value: str) {
+    if w.meta.len > 0 {
+        buf_str(w.meta, ", ");
+    }
+    buf_json(w.meta, bytes(key));
+    buf_str(w.meta, ": ");
+    buf_json(w.meta, bytes(value));
+}
+
+/// Adds F32 tensor `name` with `values` (row-major) and `dims`.
+fn st_add(w: &mut StWriter, name: str, values: &tensor<f32, [?]>, dims: &tensor<i64, [?]>) {
+    if w.count > 0 {
+        buf_str(w.head, ", ");
+    }
+    buf_json(w.head, bytes(name));
+    buf_str(w.head, ": {\"dtype\": \"F32\", \"shape\": [");
+    for a in 0..shape(dims, 0) {
+        if a > 0 {
+            buf_str(w.head, ", ");
+        }
+        buf_int(w.head, dims[a]);
+    }
+    buf_str(w.head, "], \"data_offsets\": [");
+    buf_int(w.head, w.data.len);
+    buf_str(w.head, ", ");
+    for i in 0..shape(values, 0) {
+        buf_f32(w.data, values[i]);
+    }
+    buf_int(w.head, w.data.len);
+    buf_str(w.head, "]}");
+    w.count += 1;
+}
+
+/// Adds a matrix.
+fn st_add_matrix(w: &mut StWriter, name: str, m: &tensor<f32, [?, ?]>) {
+    let dims: tensor<i64, [2]> = [shape(m, 0), shape(m, 1)];
+    st_add(w, name, reshape(clone(m), numel(m)), dims);
+}
+
+/// Adds a vector.
+fn st_add_vector(w: &mut StWriter, name: str, v: &tensor<f32, [?]>) {
+    let dims: tensor<i64, [1]> = [shape(v, 0)];
+    st_add(w, name, v, dims);
+}
+
+/// Writes the file; the header is padded with spaces to a multiple of 8 bytes.
+fn st_save(w: &StWriter, path: str) -> bool {
+    var h = buf_new();
+    buf_byte(h, 123);
+    if w.meta.len > 0 {
+        buf_str(h, "\"__metadata__\": {");
+        buf_add(h, buf_bytes(w.meta));
+        buf_str(h, "}");
+        if w.count > 0 {
+            buf_str(h, ", ");
+        }
+    }
+    buf_add(h, buf_bytes(w.head));
+    buf_byte(h, 125);
+    while h.len % 8 != 0 {
+        buf_byte(h, 32);
+    }
+    var out = buf_new();
+    buf_u64(out, h.len as u64);
+    buf_add(out, buf_bytes(h));
+    buf_add(out, buf_bytes(w.data));
+    return write_file(path, buf_bytes(out));
+}

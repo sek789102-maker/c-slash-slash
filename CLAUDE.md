@@ -168,7 +168,8 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
 - Build: `cargo build --release`; test: `cargo test`; lint: `cargo clippy --all-targets`
 - Run: `cargo run --release -- run examples/hello.c2`
 - Examples: `hello`, `god_mode` (showcase), `lang_tour` (+ `lib/geometry.c2`), `tensor_ops`, `gpu_saxpy`, `stdlib_tour`,
-  `autodiff`, `train_toolkit`, `finetune_align`, `transformer_lm`, `transformer_moe`, `vision_graph`, `mamba_diffusion`;
+  `autodiff`, `train_toolkit`, `finetune_align`, `transformer_lm`, `transformer_moe`, `vision_graph`, `mamba_diffusion`,
+  `tiny_llm`, `llm_server` (driven over sockets by `tests/server.rs`);
   benchmarks: `ai_bench`, `transformer_hw_control`. Expected outputs: `tests/expected/`.
 - Tests: unit tests next to each module (`lexer/tests.rs`, `parser/tests.rs`,
   `sema/tests/`, `ir/tests.rs`, `codegen/tests.rs`, `fmt/tests.rs`, `pkg/tests.rs`);
@@ -176,7 +177,10 @@ with or faster than C++ and CUDA. Every design decision is judged first by its r
   `tests/fuzz.rs` (`C2_FUZZ_ITERS`, `C2_FUZZ_SEED`); cross builds: `scripts/cross_check.sh`;
   benchmark: `python3 bench/run.py`. Details: `docs/testing.md`.
 - Every fixed bug gets a `tests/regression/*.c2`; stdlib changes need `///` docs and
-  `python3 scripts/gen_stdlib_docs.py`; new keywords/builtins go into `editors/` grammars.
+  `python3 scripts/gen_stdlib_docs.py`; new keywords/builtins go into `editors/` grammars
+  (`python3 scripts/sync_editor_builtins.py`). Generated files: `src/stdlib/unicode.c2`
+  (`scripts/gen_unicode_tables.py`), `tests/data/*` (`scripts/gen_reference_files.py`,
+  needs numpy, gguf, safetensors, tokenizers==0.21.1).
 - Interpreter changes: output must stay identical to compiled programs (`tests/interp.rs`
   runs examples + regression corpus; the differential fuzzer checks it too).
 - Android: `scripts/build_android.sh` (NDK + gradle), `scripts/android_smoke_test.sh`; docs in `docs/android.md`.

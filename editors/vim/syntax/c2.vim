@@ -13,8 +13,9 @@ syn keyword c2Builtin     round floor ceil sigmoid relu gelu step sign gelu_grad
 syn keyword c2Builtin     min max fma exit cstr mmio_sim atomic_load atomic_store atomic_add atomic_sub atomic_cas device_alloc
 syn keyword c2Builtin     to_device to_host global_id thread_id block_id block_dim grid_dim zeros_like clone detach full_like reshape
 syn keyword c2Builtin     numel flatten unflatten resize bytes read_file write_file print_text to_bits from_bits __tape_push __tape_pop
-syn keyword c2Builtin     __tape_len __tape_clear einsum take scatter_add unfold fold zeros full shape transpose softmax
-syn keyword c2Builtin     log_softmax layernorm sum save load vload vstore splat hsum
+syn keyword c2Builtin     __tape_len __tape_clear einsum take scatter_add unfold fold arg_count arg flush tcp_listen tcp_connect
+syn keyword c2Builtin     tcp_port tcp_accept tcp_read tcp_write tcp_eof tcp_close zeros full shape transpose softmax log_softmax
+syn keyword c2Builtin     layernorm sum save load vload vstore splat hsum
 syn match   c2FuncName    "\h\w*" contained
 syn match   c2TypeName    "\h\w*" contained
 syn match   c2UserType    "\<[A-Z]\w*\>"

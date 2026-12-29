@@ -198,6 +198,15 @@ public final class MainActivity extends Activity {
         String source = editor.getText().toString();
         String tmp = getCacheDir().getAbsolutePath();
         long start = System.nanoTime();
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!running) return;
+                String live = Native.text(Native.output());
+                output.setText(live.isEmpty() ? "Running…\n" : live + "\n[running…]");
+                ui.postDelayed(this, 250);
+            }
+        }, 250);
         new Thread(() -> {
             Native.Result r = Native.runProgram(source, tmp);
             double ms = (System.nanoTime() - start) / 1e6;

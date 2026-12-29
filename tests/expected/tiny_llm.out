@@ -1,0 +1,7 @@
+tokenizer: 294 tokens; 202 bytes -> 58 tokens
+trained 29152 parameters; final loss below 0.2: true
+std/llm logits match the trained model: true
+saved /tmp/c2-tiny-llm.gguf: true
+loaded: 294 tokens, 1 layer, 29152 weights
+the dog sat on the log. the
+the fish swam in the sea. the

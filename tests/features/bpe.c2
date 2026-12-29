@@ -1,0 +1,23 @@
+// std/bpe.c2: byte-level BPE training (most frequent pair, smallest on ties, GPT-2
+// pre-tokenization), encoding by merge rank, and exact round trips of any bytes.
+// expect: 271 129 52 true
+// expect: [th][ th][at][ the][ thi][ c]
+// expect: 33 true 267 261
+// expect: 257 3
+import "std/bpe.c2";
+let corpus = bytes("the cat sat on the mat. the cat ate the rat. then the rat sat on the cat.\nthe theory of the thing is that the thin thief thinks.\n");
+let b = bpe_train(corpus, 300);
+let ids = bpe_encode(b, corpus);
+print(bpe_vocab(b), shape(corpus, 0), shape(ids, 0), bytes_eq(bpe_decode(b, ids), 0, shape(corpus, 0), corpus));
+for k in 0..6 {
+    print_text(bytes("["));
+    print_text(bpe_token(b, 256 + k));
+    print_text(bytes("]"));
+}
+print("");
+var other = bytes("the cathedral: héllo, wörld!\n\n\0# end");
+other[shape(other, 0) - 5] = 255;
+let oi = bpe_encode(b, other);
+print(shape(oi, 0), bytes_eq(bpe_decode(b, oi), 0, shape(other, 0), other), oi[0], oi[1]);
+let tiny = bpe_train(bytes("abab"), 1000);
+print(bpe_vocab(tiny), shape(bpe_encode(tiny, bytes("ababab")), 0));

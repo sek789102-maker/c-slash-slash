@@ -1,0 +1,129 @@
+// From text to a llama.cpp-format model, all in C//: train a byte-level BPE tokenizer,
+// train a small Llama-architecture transformer on it with `grad` (RoPE, RMSNorm, SwiGLU),
+// copy it into std/llm.c2's inference model, save model and tokenizer as one GGUF file,
+// load that file back and generate text with the KV cache. The file is what
+// examples/llm_server.c2 serves over the OpenAI API:
+//
+//   c2c run examples/tiny_llm.c2
+//   c2c run examples/llm_server.c2 -- /tmp/c2-tiny-llm.gguf 8080
+
+import "std/bpe_gguf.c2";
+import "std/optim.c2";
+import "std/sample.c2";
+import "std/schedule.c2";
+
+const T: i64 = 16;  // training context
+const D: i64 = 32;  // width
+const HEADS: i64 = 2;
+const HIDDEN: i64 = 64;
+
+struct Tiny {
+    emb: tensor<f32, [?, ?]>,
+    blk: Block,
+    norm: tensor<f32, [?]>,
+    out: tensor<f32, [?, ?]>,
+}
+
+/// Mean next-token cross-entropy of `T` positions.
+fn window_loss(m: &Tiny, w: &tensor<i64, [?]>, r: &Rope, mask: &tensor<f32, [?, ?]>) -> f32 {
+    let h = block(m.blk, embedding(m.emb, clone(w[0..T])), HEADS, r, mask);
+    let lp = log_softmax(rms_norm(h, m.norm, 0.00001) @ m.out);
+    var s: f32 = 0.0;
+    for t in 0..T {
+        s = s - lp[t, w[t + 1]];
+    }
+    return s / T as f32;
+}
+
+fn batch_loss(m: &Tiny, data: &tensor<i64, [?, ?]>, r: &Rope, mask: &tensor<f32, [?, ?]>) -> f32 {
+    var total: f32 = 0.0;
+    for b in 0..shape(data, 0) {
+        total = total + window_loss(m, data[b, ..], r, mask);
+    }
+    return total / shape(data, 0) as f32;
+}
+
+/// `n` random windows of `T + 1` tokens.
+fn windows(rng: &mut Rng, ids: &tensor<i64, [?]>, n: i64) -> tensor<i64, [?, ?]> {
+    var out: tensor<i64, [?, ?]> = zeros(n, T + 1);
+    for b in 0..n {
+        let at = rng_range(rng, 0, shape(ids, 0) - T - 1);
+        out[b, ..] = ids[at..at + T + 1];
+    }
+    return out;
+}
+
+/// The trained weights as a one-layer `Llm` (heads = key/value heads).
+fn to_llm(t: &Tiny, vocab: i64) -> Llm {
+    var m = llm_zeros(vocab, D, 1, HEADS, HEADS, HIDDEN, 4 * T);
+    m.emb = t.emb;
+    m.attn_norm[0, ..] = t.blk.norm1;
+    m.wq[0, .., ..] = t.blk.attn.wq;
+    m.wk[0, .., ..] = t.blk.attn.wk;
+    m.wv[0, .., ..] = t.blk.attn.wv;
+    m.wo[0, .., ..] = t.blk.attn.wo;
+    m.ffn_norm[0, ..] = t.blk.norm2;
+    m.w1[0, .., ..] = t.blk.w1;
+    m.w3[0, .., ..] = t.blk.w3;
+    m.w2[0, .., ..] = t.blk.w2;
+    m.norm = t.norm;
+    m.out = t.out;
+    return m;
+}
+
+/// Greedy continuation of `prompt`, printed after it.
+fn complete(m: &Llm, tok: &Bpe, prompt: str, n: i64) {
+    let ids = bpe_encode(tok, bytes(prompt));
+    var c = llm_cache(m, 1, shape(ids, 0) + n, false, 0);
+    var r = rng_new(0);
+    let more = generate(m, c, ids, n, greedy(), r);
+    print_text(bytes(prompt));
+    print_text(bpe_decode(tok, more));
+    print("");
+}
+
+let corpus = bytes("the cat sat on the mat. the dog sat on the log. the bird sang in the tree. the fish swam in the sea. the cat sat on the mat. the dog sat on the log. the bird sang in the tree. the fish swam in the sea. ");
+let tok = bpe_train(corpus, 300);
+let ids = bpe_encode(tok, corpus);
+print("tokenizer:", bpe_vocab(tok), "tokens;", shape(corpus, 0), "bytes ->", shape(ids, 0), "tokens");
+
+let r = rope_new(T, D / HEADS, 10000.0);
+let mask = causal_mask(T);
+var rng = rng_new(3);
+let v = bpe_vocab(tok);
+var tiny = Tiny { emb: randn(rng, v, D, 1.0), blk: block_new(rng, D, HIDDEN), norm: full(1.0, D), out: randn(rng, D, v, 0.2) };
+let steps = 300;
+var opt = adamw(numel(tiny), 0.01, 0.0);
+var loss: f32 = 0.0;
+for step in 0..steps {
+    let data = windows(rng, ids, 8);
+    var p = flatten(tiny);
+    let g = flatten(grad(batch_loss, tiny, data, r, mask));
+    opt.lr = lr_warmup_cosine(step, 20, steps, 0.01, 0.0005);
+    adamw_step(opt, p, g);
+    unflatten(tiny, p);
+    if step == steps - 1 {
+        loss = batch_loss(tiny, data, r, mask);
+    }
+}
+print("trained", numel(tiny), "parameters; final loss below 0.2:", loss < 0.2);
+
+// The inference model computes the same logits as the trained one.
+let m = to_llm(tiny, v);
+let w = clone(ids[0..T]);
+let a = rms_norm(block(tiny.blk, embedding(tiny.emb, w), HEADS, r, mask), tiny.norm, 0.00001) @ tiny.out;
+let d = llm_logits(m, w) - a;
+print("std/llm logits match the trained model:", sum(d * d) / sum(a * a) < 0.000001);
+
+// One GGUF file with weights and tokenizer, as llama.cpp lays them out.
+var f = gguf_writer();
+gguf_add_str(f, "general.name", "c2-tiny");
+llm_to_gguf(f, m, GGML_F32);
+bpe_to_gguf(f, tok);
+print("saved /tmp/c2-tiny-llm.gguf:", gguf_save(f, "/tmp/c2-tiny-llm.gguf"));
+let g = gguf_open("/tmp/c2-tiny-llm.gguf");
+let m2 = llm_from_gguf(g);
+let tok2 = bpe_from_gguf(g);
+print("loaded:", m2.vocab, "tokens,", m2.layers, "layer,", llm_params(m2), "weights");
+complete(m2, tok2, "the dog", 6);
+complete(m2, tok2, "the fish", 6);

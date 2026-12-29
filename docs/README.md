@@ -7,7 +7,8 @@
 | [autodiff.md](autodiff.md) | Automatic differentiation: `grad`, `value_and_grad`, `hvp`, `jvp`, `gradcheck`, `@grad`, `@checkpoint`, `--nan-check` |
 | [training.md](training.md) | Training models: optimizers, schedules, clipping, accumulation, bf16 / FP8, checkpoints, LoRA / QLoRA, distillation, DPO, GRPO |
 | [models.md](models.md) | Model building blocks: einsum, attention, RoPE, RMSNorm, SwiGLU, convolution, embeddings, MoE, Mamba, diffusion, GNNs |
-| [stdlib.md](stdlib.md) | The standard library (`std/math`, `random`, `stats`, `bits`, `time`, `optim`, `schedule`, `train`, `fp8`, `lora`, `align`, `layers`, `moe`, `ssm`, `diffusion`, `gnn`) |
+| [inference.md](inference.md) | Running LLMs: GGUF / safetensors, BPE tokenizers, KV cache, int8 / int4 / 1.58-bit, speculative decoding, continuous batching, JSON mode, the OpenAI-compatible server |
+| [stdlib.md](stdlib.md) | The standard library (`std/math`, `random`, `stats`, `bits`, `time`, `optim`, `schedule`, `train`, `fp8`, `lora`, `align`, `layers`, `moe`, `ssm`, `diffusion`, `gnn`, `binary`, `json`, `safetensors`, `ggml`, `gguf`, `quant`, `bpe`, `kvcache`, `llm`, `sample`, `batch`, `constrain`, `http`, `openai`, ...) |
 | [cli.md](cli.md) | Every `c2c` command and flag |
 | [packages.md](packages.md) | `c2.toml`, dependencies, `c2.lock`, imports |
 | [editors.md](editors.md) | Syntax highlighting and editor setup (VS Code, Vim/Neovim, others) |

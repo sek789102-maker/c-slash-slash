@@ -40,6 +40,29 @@ pool). Its derivative with respect to each operand is another `einsum`.
 `take` and `scatter_add` are each other's derivatives, as are `unfold` and `fold`. Index
 errors are caught at run time with the source line: `take index out of range (3 vs 3)`.
 
+## FlashAttention and sparse matrices
+
+`std/flash.c2` computes exact attention in blocks of 64 queries x 64 keys with an
+online softmax (Dao et al.), so the `[heads, t, s]` score matrix is never stored; keys and
+values may have fewer heads than queries (grouped-query attention). Its backward rule
+recomputes the scores block by block. At 2048 tokens, 8 heads of 64 it took 86 ms against
+2.9 s for `attention` (4 cores), with outputs equal to 4e-7; `std/llm.c2` uses it.
+
+```c2
+import "std/flash.c2";
+import "std/random.c2";
+import "std/sparse.c2";
+
+var r = rng_new(1);
+let q: tensor<f32, [?, ?, ?]> = reshape(randn(r, 128 * 4, 16, 1.0), 128, 4, 16);
+let kv: tensor<f32, [?, ?, ?]> = reshape(randn(r, 128 * 2, 16, 1.0), 128, 2, 16);
+let o = flash_attention(q, kv, kv, true);    // causal, 4 query heads over 2 kv heads
+let w = randn(r, 64, 64, 1.0);
+let s = prune(w, 0.9);                       // keep the largest 10% as CSR
+let y = spmm(s, randn(r, 64, 8, 1.0));       // differentiable in both operands
+print(shape(o, 1), csr_nnz(s), shape(y, 1));
+```
+
 ## Layers: `std/layers.c2`
 
 | Function | |

@@ -1,0 +1,364 @@
+// std/ggml.c2 — ggml / llama.cpp tensor encodings and quantized matrices.
+//
+// Blocks are bit-exact with ggml: 8-bit (Q8_0), 4-bit (Q4_0, Q4_1, Q4_K), 5-bit (Q5_0,
+// Q5_1, Q5_K), 6-bit (Q6_K) and ternary 1.58-bit (TQ1_0 at 1.69 bits per weight, TQ2_0 at
+// 2.06), plus F32, F16 and BF16. A `QMatrix` keeps a weight matrix encoded (rows of
+// blocks, as in GGUF files) and multiplies by decoding a band of rows at a time, so the
+// full-precision matrix never exists in memory.
+
+import "std/binary.c2";
+
+const GGML_F32: i64 = 0;
+const GGML_F16: i64 = 1;
+const GGML_Q4_0: i64 = 2;
+const GGML_Q4_1: i64 = 3;
+const GGML_Q5_0: i64 = 6;
+const GGML_Q5_1: i64 = 7;
+const GGML_Q8_0: i64 = 8;
+const GGML_Q4_K: i64 = 12;
+const GGML_Q5_K: i64 = 13;
+const GGML_Q6_K: i64 = 14;
+const GGML_BF16: i64 = 30;
+const GGML_TQ1_0: i64 = 34;
+const GGML_TQ2_0: i64 = 35;
+
+/// Elements per block of encoding `t` (0 if unsupported).
+fn ggml_block_elems(t: i64) -> i64 {
+    if t == GGML_F32 || t == GGML_F16 || t == GGML_BF16 {
+        return 1;
+    }
+    if t == GGML_Q4_0 || t == GGML_Q4_1 || t == GGML_Q5_0 || t == GGML_Q5_1 || t == GGML_Q8_0 {
+        return 32;
+    }
+    if t == GGML_Q4_K || t == GGML_Q5_K || t == GGML_Q6_K || t == GGML_TQ1_0 || t == GGML_TQ2_0 {
+        return 256;
+    }
+    return 0;
+}
+
+/// Bytes per block of encoding `t` (0 if unsupported).
+fn ggml_block_bytes(t: i64) -> i64 {
+    let sizes: tensor<i64, [36]> = [4, 2, 18, 20, 0, 0, 22, 24, 34, 0, 0, 0, 144, 176, 210, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 54, 66];
+    if t < 0 || t >= 36 {
+        return 0;
+    }
+    return sizes[t];
+}
+
+/// Bytes of `n` elements in encoding `t` (`n` a multiple of the block size).
+fn ggml_bytes(t: i64, n: i64) -> i64 {
+    return n / ggml_block_elems(t) * ggml_block_bytes(t);
+}
+
+/// The 6-bit scale `j` of a K-quant block (scales at byte `s`).
+fn k_scale(b: &tensor<u8, [?]>, s: i64, j: i64) -> i64 {
+    if j < 4 {
+        return (b[s + j] & 63) as i64;
+    }
+    return ((b[s + j + 4] & 15) | ((b[s + j - 4] >> 6) << 4)) as i64;
+}
+
+/// The 6-bit minimum `j` of a K-quant block (scales at byte `s`).
+fn k_min(b: &tensor<u8, [?]>, s: i64, j: i64) -> i64 {
+    if j < 4 {
+        return (b[s + j + 4] & 63) as i64;
+    }
+    return ((b[s + j + 4] >> 4) | ((b[s + j] >> 6) << 4)) as i64;
+}
+
+/// The trit (0, 1 or 2) in the top of `q * 3^n` (TQ1_0 packing).
+fn trit(q: u8, n: i64) -> f32 {
+    var p: i64 = 1;
+    for i in 0..n {
+        p = p * 3;
+    }
+    let r = (q as i64 * p) % 256;
+    return ((r * 3) / 256 - 1) as f32;
+}
+
+/// Decodes one block of encoding `t` at byte `p` into `out[y..]`.
+fn ggml_block(b: &tensor<u8, [?]>, p: i64, t: i64, out: &mut tensor<f32, [?]>, y: i64) {
+    if t == GGML_F32 {
+        out[y] = le_f32(b, p);
+    } else if t == GGML_F16 {
+        out[y] = le_f16(b, p);
+    } else if t == GGML_BF16 {
+        out[y] = le_bf16(b, p);
+    } else if t == GGML_Q8_0 {
+        let d = le_f16(b, p);
+        for j in 0..32 {
+            out[y + j] = ((b[p + 2 + j] as i8) as f32) * d;
+        }
+    } else if t == GGML_Q4_0 || t == GGML_Q4_1 {
+        let d = le_f16(b, p);
+        var m: f32 = 0.0;
+        var q = p + 2;
+        var off: i64 = 8;
+        if t == GGML_Q4_1 {
+            m = le_f16(b, p + 2);
+            q = p + 4;
+            off = 0;
+        }
+        for j in 0..16 {
+            out[y + j] = ((b[q + j] & 15) as i64 - off) as f32 * d;
+            out[y + j + 16] = ((b[q + j] >> 4) as i64 - off) as f32 * d;
+        }
+        if t == GGML_Q4_1 {
+            for j in 0..32 {
+                out[y + j] = out[y + j] + m;
+            }
+        }
+    } else if t == GGML_Q5_0 || t == GGML_Q5_1 {
+        let d = le_f16(b, p);
+        var m: f32 = 0.0;
+        var h = p + 2;
+        var off: i64 = 16;
+        if t == GGML_Q5_1 {
+            m = le_f16(b, p + 2);
+            h = p + 4;
+            off = 0;
+        }
+        let qh = le_u32(b, h);
+        for j in 0..16 {
+            let x0 = ((b[h + 4 + j] & 15) as i64) | (((qh >> j as u32) & 1) as i64 * 16);
+            let x1 = ((b[h + 4 + j] >> 4) as i64) | (((qh >> (j + 12) as u32) & 16) as i64);
+            out[y + j] = (x0 - off) as f32 * d;
+            out[y + j + 16] = (x1 - off) as f32 * d;
+        }
+        if t == GGML_Q5_1 {
+            for j in 0..32 {
+                out[y + j] = out[y + j] + m;
+            }
+        }
+    } else if t == GGML_Q4_K || t == GGML_Q5_K {
+        let d = le_f16(b, p);
+        let dmin = le_f16(b, p + 2);
+        var qs = p + 16;
+        if t == GGML_Q5_K {
+            qs = p + 48;
+        }
+        for g in 0..4 {
+            let d1 = d * k_scale(b, p + 4, 2 * g) as f32;
+            let m1 = dmin * k_min(b, p + 4, 2 * g) as f32;
+            let d2 = d * k_scale(b, p + 4, 2 * g + 1) as f32;
+            let m2 = dmin * k_min(b, p + 4, 2 * g + 1) as f32;
+            for l in 0..32 {
+                let q = b[qs + 32 * g + l];
+                var h1: i64 = 0;
+                var h2: i64 = 0;
+                if t == GGML_Q5_K {
+                    let qh = b[p + 16 + l] as i64;
+                    h1 = (qh >> (2 * g)) % 2 * 16;
+                    h2 = (qh >> (2 * g + 1)) % 2 * 16;
+                }
+                out[y + 64 * g + l] = d1 * ((q & 15) as i64 + h1) as f32 - m1;
+                out[y + 64 * g + 32 + l] = d2 * ((q >> 4) as i64 + h2) as f32 - m2;
+            }
+        }
+    } else if t == GGML_Q6_K {
+        let d = le_f16(b, p + 208);
+        for half in 0..2 {
+            let ql = p + 64 * half;
+            let qh = p + 128 + 32 * half;
+            let sc = p + 192 + 8 * half;
+            for l in 0..32 {
+                let is = l / 16;
+                let h = b[qh + l] as i64;
+                let q1 = ((b[ql + l] & 15) as i64 | (h % 4 * 16)) - 32;
+                let q2 = ((b[ql + l + 32] & 15) as i64 | ((h >> 2) % 4 * 16)) - 32;
+                let q3 = ((b[ql + l] >> 4) as i64 | ((h >> 4) % 4 * 16)) - 32;
+                let q4 = ((b[ql + l + 32] >> 4) as i64 | ((h >> 6) % 4 * 16)) - 32;
+                let o = y + 128 * half + l;
+                out[o] = d * ((b[sc + is] as i8) as f32) * q1 as f32;
+                out[o + 32] = d * ((b[sc + is + 2] as i8) as f32) * q2 as f32;
+                out[o + 64] = d * ((b[sc + is + 4] as i8) as f32) * q3 as f32;
+                out[o + 96] = d * ((b[sc + is + 6] as i8) as f32) * q4 as f32;
+            }
+        }
+    } else if t == GGML_TQ2_0 {
+        let d = le_f16(b, p + 64);
+        for j in 0..2 {
+            for l in 0..4 {
+                for m in 0..32 {
+                    let q = (b[p + 32 * j + m] >> (2 * l) as u8) & 3;
+                    out[y + 128 * j + 32 * l + m] = (q as i64 - 1) as f32 * d;
+                }
+            }
+        }
+    } else if t == GGML_TQ1_0 {
+        let d = le_f16(b, p + 52);
+        var o = y;
+        for n in 0..5 {
+            for m in 0..32 {
+                out[o] = trit(b[p + m], n) * d;
+                o += 1;
+            }
+        }
+        for n in 0..5 {
+            for m in 0..16 {
+                out[o] = trit(b[p + 32 + m], n) * d;
+                o += 1;
+            }
+        }
+        for n in 0..4 {
+            for j in 0..4 {
+                out[o] = trit(b[p + 48 + j], n) * d;
+                o += 1;
+            }
+        }
+    }
+}
+
+/// Decodes `n` elements of encoding `t` starting at byte `at` into `out[o..o + n]`.
+fn ggml_decode(b: &tensor<u8, [?]>, at: i64, t: i64, n: i64, out: &mut tensor<f32, [?]>, o: i64) {
+    let e = ggml_block_elems(t);
+    let s = ggml_block_bytes(t);
+    for k in 0..n / e {
+        ggml_block(b, at + k * s, t, out, o + k * e);
+    }
+}
+
+/// The largest `|x|` of `x[from..from + n]`.
+fn absmax(x: &tensor<f32, [?]>, from: i64, n: i64) -> f32 {
+    var m: f32 = 0.0;
+    for j in 0..n {
+        m = max(m, abs(x[from + j]));
+    }
+    return m;
+}
+
+/// Appends `x[from..from + n]` in encoding `t` (F32, F16, BF16, Q8_0, Q4_0, TQ1_0,
+/// TQ2_0), rounding as ggml's reference quantizers do.
+fn ggml_encode(w: &mut Buf, x: &tensor<f32, [?]>, from: i64, n: i64, t: i64) {
+    let e = ggml_block_elems(t);
+    for k in 0..n / e {
+        let s = from + k * e;
+        if t == GGML_F32 {
+            buf_f32(w, x[s]);
+        } else if t == GGML_F16 {
+            buf_f16(w, x[s]);
+        } else if t == GGML_BF16 {
+            let u = to_bits(x[s]);
+            // round to nearest even on the dropped 16 bits
+            let r = (u + 32767 as u32 + ((u >> 16 as u32) & 1)) >> 16 as u32;
+            buf_byte(w, (r & 255) as u8);
+            buf_byte(w, (r >> 8 as u32) as u8);
+        } else if t == GGML_Q8_0 {
+            let d = absmax(x, s, 32) / 127.0;
+            var id: f32 = 0.0;
+            if d != 0.0 {
+                id = 1.0 / d;
+            }
+            buf_f16(w, d);
+            for j in 0..32 {
+                buf_byte(w, (round(x[s + j] * id) as i8) as u8);
+            }
+        } else if t == GGML_Q4_0 {
+            var amax: f32 = 0.0;
+            var mx: f32 = 0.0;
+            for j in 0..32 {
+                if amax < abs(x[s + j]) {
+                    amax = abs(x[s + j]);
+                    mx = x[s + j];
+                }
+            }
+            let d = mx / -8.0;
+            var id: f32 = 0.0;
+            if d != 0.0 {
+                id = 1.0 / d;
+            }
+            buf_f16(w, d);
+            for j in 0..16 {
+                let a = min((x[s + j] * id + 8.5) as i64, 15);
+                let c = min((x[s + 16 + j] * id + 8.5) as i64, 15);
+                buf_byte(w, (a | (c << 4)) as u8);
+            }
+        } else if t == GGML_TQ2_0 || t == GGML_TQ1_0 {
+            let d = absmax(x, s, 256);
+            var id: f32 = 0.0;
+            if d != 0.0 {
+                id = 1.0 / d;
+            }
+            if t == GGML_TQ2_0 {
+                for j in 0..2 {
+                    for m in 0..32 {
+                        var q: i64 = 0;
+                        for l in 0..4 {
+                            q = q | ((round(x[s + 128 * j + 32 * l + m] * id) as i64 + 1) << (2 * l));
+                        }
+                        buf_byte(w, q as u8);
+                    }
+                }
+            } else {
+                tq1_pack(w, x, s, id);
+            }
+            buf_f16(w, d);
+        }
+    }
+}
+
+/// Packs 256 trits `round(x * id)` as TQ1_0: 5 per byte over 48 bytes, 4 per byte over 4.
+fn tq1_pack(w: &mut Buf, x: &tensor<f32, [?]>, s: i64, id: f32) {
+    for m in 0..32 {
+        var q: i64 = 0;
+        for n in 0..5 {
+            q = q * 3 + round(x[s + m + 32 * n] * id) as i64 + 1;
+        }
+        buf_byte(w, ((q * 256 + 242) / 243) as u8);
+    }
+    for m in 0..16 {
+        var q: i64 = 0;
+        for n in 0..5 {
+            q = q * 3 + round(x[s + 160 + m + 16 * n] * id) as i64 + 1;
+        }
+        buf_byte(w, ((q * 256 + 242) / 243) as u8);
+    }
+    for j in 0..4 {
+        var q: i64 = 0;
+        for m in 0..4 {
+            q = q * 3 + round(x[s + 240 + j + 4 * m] * id) as i64 + 1;
+        }
+        buf_byte(w, ((q * 3 * 256 + 242) / 243) as u8);
+    }
+}
+
+/// A `[rows, cols]` matrix stored encoded, one row of blocks after another.
+struct QMatrix {
+    kind: i64,
+    rows: i64,
+    cols: i64,
+    data: tensor<u8, [?]>,
+}
+
+/// Encodes `m` (its columns a multiple of the block size of `kind`).
+fn qmatrix(m: &tensor<f32, [?, ?]>, kind: i64) -> QMatrix {
+    var w = buf_new();
+    let flat = reshape(clone(m), numel(m));
+    ggml_encode(w, flat, 0, numel(m), kind);
+    return QMatrix { kind: kind, rows: shape(m, 0), cols: shape(m, 1), data: buf_bytes(w) };
+}
+
+/// Rows `r0..r1` decoded.
+fn qrows(q: &QMatrix, r0: i64, r1: i64) -> tensor<f32, [?, ?]> {
+    var out: tensor<f32, [?]> = zeros((r1 - r0) * q.cols);
+    ggml_decode(q.data, r0 * ggml_bytes(q.kind, q.cols), q.kind, (r1 - r0) * q.cols, out, 0);
+    return reshape(out, r1 - r0, q.cols);
+}
+
+/// The whole matrix decoded.
+fn qdequant(q: &QMatrix) -> tensor<f32, [?, ?]> {
+    return qrows(q, 0, q.rows);
+}
+
+/// `x @ transpose(W)` for `x` `[t, cols]` (a linear layer with PyTorch / GGUF weight
+/// layout `[out, in]`), decoding 64 rows of `W` at a time.
+fn qmatmul(x: &tensor<f32, [?, ?]>, q: &QMatrix) -> tensor<f32, [?, ?]> {
+    var y: tensor<f32, [?, ?]> = zeros(shape(x, 0), q.rows);
+    var r0: i64 = 0;
+    while r0 < q.rows {
+        let r1 = min(r0 + 64, q.rows);
+        y[.., r0..r1] = einsum("tc,rc->tr", x, qrows(q, r0, r1));
+        r0 = r1;
+    }
+    return y;
+}

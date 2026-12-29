@@ -1,0 +1,234 @@
+// std/binary.c2 — little-endian decoding of byte tensors and a growable byte buffer.
+//
+// Bytes are `tensor<u8, [?]>` (what `read_file` returns and `write_file` writes). The
+// decoders read a value at a byte offset; the buffer appends values and text and hands
+// back the bytes with `buf_bytes`. Used by std/json, std/safetensors, std/gguf and
+// std/http.
+
+/// The unsigned 16-bit value at byte `at`.
+fn le_u16(b: &tensor<u8, [?]>, at: i64) -> u16 {
+    return (b[at] as u16) | ((b[at + 1] as u16) << 8);
+}
+
+/// The unsigned 32-bit value at byte `at`.
+fn le_u32(b: &tensor<u8, [?]>, at: i64) -> u32 {
+    return (b[at] as u32) | ((b[at + 1] as u32) << 8) | ((b[at + 2] as u32) << 16) | ((b[at + 3] as u32) << 24);
+}
+
+/// The unsigned 64-bit value at byte `at`.
+fn le_u64(b: &tensor<u8, [?]>, at: i64) -> u64 {
+    return (le_u32(b, at) as u64) | ((le_u32(b, at + 4) as u64) << 32);
+}
+
+/// The signed 64-bit value at byte `at`.
+fn le_i64(b: &tensor<u8, [?]>, at: i64) -> i64 {
+    return le_u64(b, at) as i64;
+}
+
+/// The signed 32-bit value at byte `at`.
+fn le_i32(b: &tensor<u8, [?]>, at: i64) -> i32 {
+    return le_u32(b, at) as i32;
+}
+
+/// The IEEE single at byte `at`.
+fn le_f32(b: &tensor<u8, [?]>, at: i64) -> f32 {
+    let x: f32 = from_bits(le_u32(b, at));
+    return x;
+}
+
+/// The IEEE double at byte `at`.
+fn le_f64(b: &tensor<u8, [?]>, at: i64) -> f64 {
+    let x: f64 = from_bits(le_u64(b, at));
+    return x;
+}
+
+/// The IEEE half at byte `at`, widened to f32.
+fn le_f16(b: &tensor<u8, [?]>, at: i64) -> f32 {
+    let x: f16 = from_bits(le_u16(b, at));
+    return x as f32;
+}
+
+/// The bfloat16 at byte `at`, widened to f32 (exact).
+fn le_bf16(b: &tensor<u8, [?]>, at: i64) -> f32 {
+    let x: f32 = from_bits((le_u16(b, at) as u32) << 16);
+    return x;
+}
+
+/// True if the bytes at `at` spell `s`.
+fn bytes_at(b: &tensor<u8, [?]>, at: i64, s: str) -> bool {
+    let t = bytes(s);
+    let n = shape(t, 0);
+    if at < 0 || at + n > shape(b, 0) {
+        return false;
+    }
+    for i in 0..n {
+        if b[at + i] != t[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// True if `b[from..to]` equals `t`.
+fn bytes_eq(b: &tensor<u8, [?]>, from: i64, to: i64, t: &tensor<u8, [?]>) -> bool {
+    if to - from != shape(t, 0) {
+        return false;
+    }
+    for i in 0..shape(t, 0) {
+        if b[from + i] != t[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// The first offset at or after `from` where `s` occurs, or -1.
+fn bytes_find(b: &tensor<u8, [?]>, s: str, from: i64) -> i64 {
+    let t = bytes(s);
+    let n = shape(t, 0);
+    var i = from;
+    while i + n <= shape(b, 0) {
+        if b[i] == t[0] && bytes_at(b, i, s) {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+/// A copy of `b[from..to]`.
+fn bytes_slice(b: &tensor<u8, [?]>, from: i64, to: i64) -> tensor<u8, [?]> {
+    var out: tensor<u8, [?]> = zeros(to - from);
+    for i in 0..to - from {
+        out[i] = b[from + i];
+    }
+    return out;
+}
+
+/// A growable byte buffer: `data[0..len]` is the content.
+struct Buf {
+    data: tensor<u8, [?]>,
+    len: i64,
+}
+
+/// An empty buffer.
+fn buf_new() -> Buf {
+    return Buf { data: zeros(64), len: 0 };
+}
+
+/// Makes room for `n` more bytes.
+fn buf_reserve(b: &mut Buf, n: i64) {
+    let cap = shape(b.data, 0);
+    if b.len + n > cap {
+        resize(b.data, max(2 * cap, b.len + n));
+    }
+}
+
+/// Appends one byte.
+fn buf_byte(b: &mut Buf, x: u8) {
+    buf_reserve(b, 1);
+    b.data[b.len] = x;
+    b.len += 1;
+}
+
+/// Appends bytes.
+fn buf_add(b: &mut Buf, t: &tensor<u8, [?]>) {
+    let n = shape(t, 0);
+    buf_reserve(b, n);
+    for i in 0..n {
+        b.data[b.len + i] = t[i];
+    }
+    b.len += n;
+}
+
+/// Appends the bytes of a string literal.
+fn buf_str(b: &mut Buf, s: str) {
+    buf_add(b, bytes(s));
+}
+
+/// Appends a signed integer in decimal.
+fn buf_int(b: &mut Buf, v: i64) {
+    if v < 0 {
+        buf_byte(b, 45);
+        // -v overflows for the minimum: print it digit by digit from the negative side.
+        var digits: tensor<u8, [20]> = zeros(20);
+        var n: i64 = 0;
+        var x = v;
+        while x != 0 {
+            digits[n] = (48 - x % 10) as u8;
+            x = x / 10;
+            n += 1;
+        }
+        for i in 0..n {
+            buf_byte(b, digits[n - 1 - i]);
+        }
+        return;
+    }
+    var digits: tensor<u8, [20]> = zeros(20);
+    var n: i64 = 0;
+    var x = v;
+    while x >= 10 {
+        digits[n] = (48 + x % 10) as u8;
+        x = x / 10;
+        n += 1;
+    }
+    digits[n] = (48 + x) as u8;
+    for i in 0..n + 1 {
+        buf_byte(b, digits[n - i]);
+    }
+}
+
+/// Appends `v` in decimal with `places` digits after the point (rounded).
+fn buf_fixed(b: &mut Buf, v: f64, places: i64) {
+    var scale: f64 = 1.0;
+    for i in 0..places {
+        scale = scale * 10.0;
+    }
+    var x = round(v * scale);
+    if x < 0.0 {
+        buf_byte(b, 45);
+        x = -x;
+    }
+    let whole = floor(x / scale);
+    buf_int(b, whole as i64);
+    if places > 0 {
+        buf_byte(b, 46);
+        let frac = (x - whole * scale) as i64;
+        var div = scale as i64 / 10;
+        for i in 0..places {
+            buf_byte(b, (48 + frac / div % 10) as u8);
+            div = max(div / 10, 1);
+        }
+    }
+}
+
+/// Appends a little-endian unsigned 32-bit value.
+fn buf_u32(b: &mut Buf, v: u32) {
+    for i in 0..4 {
+        buf_byte(b, ((v >> (8 * i) as u32) & 255) as u8);
+    }
+}
+
+/// Appends a little-endian unsigned 64-bit value.
+fn buf_u64(b: &mut Buf, v: u64) {
+    for i in 0..8 {
+        buf_byte(b, ((v >> (8 * i) as u64) & 255) as u8);
+    }
+}
+
+/// Appends a little-endian IEEE single.
+fn buf_f32(b: &mut Buf, v: f32) {
+    buf_u32(b, to_bits(v));
+}
+
+/// Appends a little-endian IEEE half (rounded to nearest even).
+fn buf_f16(b: &mut Buf, v: f32) {
+    let h = to_bits(v as f16);
+    buf_byte(b, (h & 255) as u8);
+    buf_byte(b, (h >> 8) as u8);
+}
+
+/// The buffer's content.
+fn buf_bytes(b: &Buf) -> tensor<u8, [?]> {
+    return bytes_slice(b.data, 0, b.len);
+}

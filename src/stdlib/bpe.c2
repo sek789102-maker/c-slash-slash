@@ -1,0 +1,240 @@
+// std/bpe.c2 — byte-level byte-pair encoding (Sennrich et al., 2016; GPT-2).
+//
+// Text is split into pieces by a pre-tokenizer (std/pretok.c2: GPT-2's or Llama 3's),
+// each byte becomes its byte token, and merge `k` (in rank order) joins adjacent tokens
+// `left[k]` `right[k]` into `result[k]` inside a piece: exactly GPT-2's lowest-rank
+// loop. Trained tokenizers have the 256 bytes as tokens 0..255 and merge `k` makes token
+// `256 + k`; training repeatedly merges the most frequent adjacent pair (ties: the
+// smallest pair). Any byte string round-trips: `decode(encode(t)) == t`.
+
+import "std/binary.c2";
+import "std/pretok.c2";
+
+/// A tokenizer: the bytes of every token (`text[ends[i - 1]..ends[i]]`), the merges in
+/// rank order, the token of each byte, an index of merges by left token, the pre-tokenizer.
+struct Bpe {
+    left: tensor<i64, [?]>,
+    right: tensor<i64, [?]>,
+    result: tensor<i64, [?]>,
+    byte_tok: tensor<i64, [?]>,
+    text: tensor<u8, [?]>,
+    ends: tensor<i64, [?]>,
+    first: tensor<i64, [?]>,
+    order: tensor<i64, [?]>,
+    pre: i64,
+    uni: tensor<i64, [?, ?]>,
+}
+
+/// The vocabulary size.
+fn bpe_vocab(b: &Bpe) -> i64 {
+    return shape(b.ends, 0);
+}
+
+/// The bytes of token `id`.
+fn bpe_token(b: &Bpe, id: i64) -> tensor<u8, [?]> {
+    var start: i64 = 0;
+    if id > 0 {
+        start = b.ends[id - 1];
+    }
+    return bytes_slice(b.text, start, b.ends[id]);
+}
+
+/// The rank of the merge that joins `x` and `y`, or -1.
+fn bpe_rank(b: &Bpe, x: i64, y: i64) -> i64 {
+    for k in b.first[x]..b.first[x + 1] {
+        let m = b.order[k];
+        if b.right[m] == y {
+            return m;
+        }
+    }
+    return -1;
+}
+
+/// A tokenizer from its vocabulary and merges (builds the merge index).
+fn bpe_build(text: &tensor<u8, [?]>, ends: &tensor<i64, [?]>, left: &tensor<i64, [?]>, right: &tensor<i64, [?]>, result: &tensor<i64, [?]>, byte_tok: &tensor<i64, [?]>, pre: i64) -> Bpe {
+    let m = shape(left, 0);
+    let v = shape(ends, 0);
+    // Merges grouped by their left token (counting sort): first[x]..first[x + 1].
+    var first: tensor<i64, [?]> = zeros(v + 1);
+    for k in 0..m {
+        first[left[k] + 1] += 1;
+    }
+    for x in 0..v {
+        first[x + 1] += first[x];
+    }
+    var fill = clone(first);
+    var order: tensor<i64, [?]> = zeros(max(m, 1));
+    for k in 0..m {
+        order[fill[left[k]]] = k;
+        fill[left[k]] += 1;
+    }
+    return Bpe { left: clone(left), right: clone(right), result: clone(result), byte_tok: clone(byte_tok), text: clone(text), ends: clone(ends), first: first, order: order, pre: pre, uni: unicode_ranges() };
+}
+
+/// A trained tokenizer from its merges: bytes are tokens 0..255, merge `k` is token
+/// `256 + k`; GPT-2 pre-tokenization.
+fn bpe_from_merges(left: &tensor<i64, [?]>, right: &tensor<i64, [?]>) -> Bpe {
+    let m = shape(left, 0);
+    let v = 256 + m;
+    var text = buf_new();
+    var ends: tensor<i64, [?]> = zeros(v);
+    var starts: tensor<i64, [?]> = zeros(v);
+    for i in 0..256 {
+        buf_byte(text, i as u8);
+        starts[i] = i;
+        ends[i] = i + 1;
+    }
+    for k in 0..m {
+        starts[256 + k] = text.len;
+        for side in 0..2 {
+            var t = left[k];
+            if side == 1 {
+                t = right[k];
+            }
+            for j in starts[t]..ends[t] {
+                buf_byte(text, text.data[j]);
+            }
+        }
+        ends[256 + k] = text.len;
+    }
+    var result: tensor<i64, [?]> = zeros(m);
+    var byte_tok: tensor<i64, [?]> = zeros(256);
+    for k in 0..m {
+        result[k] = 256 + k;
+    }
+    for i in 0..256 {
+        byte_tok[i] = i;
+    }
+    return bpe_build(buf_bytes(text), ends, left, right, result, byte_tok, PRE_GPT2);
+}
+
+/// Learns `vocab - 256` merges from `corpus` (fewer if no pair occurs twice).
+fn bpe_train(corpus: &tensor<u8, [?]>, vocab: i64) -> Bpe {
+    var n = shape(corpus, 0);
+    var ids: tensor<i64, [?]> = zeros(n);
+    var start: tensor<u8, [?]> = zeros(n);
+    let u = unicode_ranges();
+    var piece: i64 = 0;
+    while piece < n {
+        start[piece] = 1;
+        piece = pretok_end(u, corpus, piece, PRE_GPT2);
+    }
+    for i in 0..n {
+        ids[i] = corpus[i] as i64;
+    }
+    let want = max(vocab - 256, 0);
+    var left: tensor<i64, [?]> = zeros(want);
+    var right: tensor<i64, [?]> = zeros(want);
+    let cap = 2 * n + 11;
+    var keys: tensor<i64, [?]> = zeros(cap);
+    var counts: tensor<i64, [?]> = zeros(cap);
+    var learned: i64 = 0;
+    var done = false;
+    while learned < want && !done {
+        for s in 0..cap {
+            keys[s] = -1;
+        }
+        var best: i64 = 1;
+        var best_key: i64 = -1;
+        for i in 0..n - 1 {
+            if start[i + 1] == 0 {
+                let key = ids[i] * vocab + ids[i + 1];
+                var slot = key % cap;
+                while keys[slot] != key && keys[slot] != -1 {
+                    slot = (slot + 1) % cap;
+                }
+                if keys[slot] == -1 {
+                    keys[slot] = key;
+                    counts[slot] = 0;
+                }
+                counts[slot] += 1;
+                let c = counts[slot];
+                if c > best || (c == best && key < best_key) {
+                    best = c;
+                    best_key = key;
+                }
+            }
+        }
+        if best_key < 0 {
+            done = true;
+        } else {
+            let a = best_key / vocab;
+            let b = best_key % vocab;
+            let id = 256 + learned;
+            var j: i64 = 0;
+            var i: i64 = 0;
+            while i < n {
+                start[j] = start[i];
+                if i + 1 < n && start[i + 1] == 0 && ids[i] == a && ids[i + 1] == b {
+                    ids[j] = id;
+                    i += 2;
+                } else {
+                    ids[j] = ids[i];
+                    i += 1;
+                }
+                j += 1;
+            }
+            n = j;
+            left[learned] = a;
+            right[learned] = b;
+            learned += 1;
+        }
+    }
+    return bpe_from_merges(clone(left[0..learned]), clone(right[0..learned]));
+}
+
+/// The tokens of `t`.
+fn bpe_encode(b: &Bpe, t: &tensor<u8, [?]>) -> tensor<i64, [?]> {
+    let n = shape(t, 0);
+    var out: tensor<i64, [?]> = zeros(n);
+    var len: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        // One piece: t[i..e].
+        let e = pretok_end(b.uni, t, i, b.pre);
+        let w0 = len;
+        for k in i..e {
+            out[len] = b.byte_tok[t[k] as i64];
+            len += 1;
+        }
+        // Apply the lowest-ranked merge present until none applies.
+        var merging = true;
+        while merging {
+            var best: i64 = -1;
+            for p in w0..len - 1 {
+                let r = bpe_rank(b, out[p], out[p + 1]);
+                if r >= 0 && (best < 0 || r < best) {
+                    best = r;
+                }
+            }
+            if best < 0 {
+                merging = false;
+            } else {
+                var j = w0;
+                var p = w0;
+                while p < len {
+                    if p + 1 < len && out[p] == b.left[best] && out[p + 1] == b.right[best] {
+                        out[j] = b.result[best];
+                        p += 2;
+                    } else {
+                        out[j] = out[p];
+                        p += 1;
+                    }
+                    j += 1;
+                }
+                len = j;
+            }
+        }
+        i = e;
+    }
+    return clone(out[0..len]);
+}
+
+/// The bytes of tokens `ids`.
+fn bpe_decode(b: &Bpe, ids: &tensor<i64, [?]>) -> tensor<u8, [?]> {
+    var out = buf_new();
+    for i in 0..shape(ids, 0) {
+        buf_add(out, bpe_token(b, ids[i]));
+    }
+    return buf_bytes(out);
+}

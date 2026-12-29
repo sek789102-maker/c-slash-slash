@@ -1,0 +1,389 @@
+// std/gguf.c2 — read and write GGUF files (llama.cpp, version 3).
+//
+// A GGUF file is a header, typed metadata (`general.architecture`, `llama.block_count`,
+// tokenizer tables, ...), a directory of tensors (name, dimensions, encoding, offset)
+// and the aligned tensor data. Reading indexes the file once; metadata and tensors are
+// decoded on request, and weight matrices can stay quantized (`gguf_qmatrix`).
+// Dimensions are reported in row-major order: a GGUF weight with `ne = [in, out]` is a
+// `[out, in]` matrix here, as in PyTorch.
+
+import "std/binary.c2";
+import "std/ggml.c2";
+import "std/gguf_writer.c2";
+
+/// An indexed file: `ok` is false if it could not be read or is malformed.
+struct Gguf {
+    ok: bool,
+    data: tensor<u8, [?]>,
+    version: i64,
+    kv: tensor<i64, [?]>,
+    info: tensor<i64, [?]>,
+    base: i64,
+    alignment: i64,
+}
+
+/// The offset just past a value of GGUF type `t` at `at`, or -1 if it overruns.
+fn gguf_skip(d: &tensor<u8, [?]>, at: i64, t: i64) -> i64 {
+    let n = shape(d, 0);
+    let sizes: tensor<i64, [13]> = [1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8];
+    if t < 0 || t > 12 || at < 0 {
+        return -1;
+    }
+    if t == 8 {
+        if at + 8 > n {
+            return -1;
+        }
+        let e = at + 8 + le_i64(d, at);
+        if e < at + 8 || e > n {
+            return -1;
+        }
+        return e;
+    }
+    if t == 9 {
+        if at + 12 > n {
+            return -1;
+        }
+        let et = le_u32(d, at) as i64;
+        let count = le_i64(d, at + 4);
+        if count < 0 || count > n {
+            return -1;
+        }
+        var j = at + 12;
+        if et != 8 && et != 9 && et >= 0 && et <= 12 {
+            j = j + count * sizes[et];
+            if j > n {
+                return -1;
+            }
+            return j;
+        }
+        for k in 0..count {
+            j = gguf_skip(d, j, et);
+            if j < 0 {
+                return -1;
+            }
+        }
+        return j;
+    }
+    if at + sizes[t] > n {
+        return -1;
+    }
+    return at + sizes[t];
+}
+
+/// Opens and indexes `path`.
+fn gguf_open(path: str) -> Gguf {
+    let data = read_file(path);
+    let n = shape(data, 0);
+    var ok = n >= 24 && bytes_at(data, 0, "GGUF");
+    var version: i64 = 0;
+    var nt: i64 = 0;
+    var nkv: i64 = 0;
+    if ok {
+        version = le_u32(data, 4) as i64;
+        nt = le_i64(data, 8);
+        nkv = le_i64(data, 16);
+        ok = version >= 2 && nt >= 0 && nkv >= 0 && nt < n && nkv < n;
+    }
+    if !ok {
+        nt = 0;
+        nkv = 0;
+    }
+    var kv: tensor<i64, [?]> = zeros(nkv);
+    var info: tensor<i64, [?]> = zeros(nt);
+    var at: i64 = 24;
+    var alignment: i64 = 32;
+    for k in 0..nkv {
+        if ok {
+            kv[k] = at;
+            let v = gguf_skip(data, at, 8);
+            ok = v >= 0 && v + 4 <= n;
+            if ok {
+                let t = le_u32(data, v) as i64;
+                if bytes_eq(data, at + 8, v, bytes("general.alignment")) && t == 4 {
+                    alignment = le_u32(data, v + 4) as i64;
+                }
+                at = gguf_skip(data, v + 4, t);
+                ok = at >= 0;
+            }
+        }
+    }
+    for k in 0..nt {
+        if ok {
+            info[k] = at;
+            let v = gguf_skip(data, at, 8);
+            ok = v >= 0 && v + 4 <= n;
+            if ok {
+                let dims = le_u32(data, v) as i64;
+                at = v + 4 + 8 * dims + 12;
+                ok = dims >= 1 && dims <= 4 && at <= n;
+            }
+        }
+    }
+    ok = ok && alignment > 0;
+    var base = at;
+    if ok && base % alignment != 0 {
+        base = base + alignment - base % alignment;
+    }
+    return Gguf { ok: ok, data: data, version: version, kv: kv, info: info, base: base, alignment: alignment };
+}
+
+/// The index of metadata key `key`, or -1.
+fn gguf_key(g: &Gguf, key: str) -> i64 {
+    let want = bytes(key);
+    for k in 0..shape(g.kv, 0) {
+        let at = g.kv[k];
+        if bytes_eq(g.data, at + 8, at + 8 + le_i64(g.data, at), want) {
+            return k;
+        }
+    }
+    return -1;
+}
+
+/// Offset of the type field of metadata entry `k`.
+fn gguf_type_at(g: &Gguf, k: i64) -> i64 {
+    return g.kv[k] + 8 + le_i64(g.data, g.kv[k]);
+}
+
+/// The number of metadata entries.
+fn gguf_key_count(g: &Gguf) -> i64 {
+    return shape(g.kv, 0);
+}
+
+/// The name of metadata entry `k`.
+fn gguf_key_name(g: &Gguf, k: i64) -> tensor<u8, [?]> {
+    return gguf_string_at(g, g.kv[k]);
+}
+
+/// A GGUF string (u64 length + bytes) at byte `at`.
+fn gguf_string_at(g: &Gguf, at: i64) -> tensor<u8, [?]> {
+    return bytes_slice(g.data, at + 8, at + 8 + le_i64(g.data, at));
+}
+
+/// A scalar of GGUF type `t` at `at`, as f64.
+fn gguf_scalar(g: &Gguf, at: i64, t: i64) -> f64 {
+    return gguf_scalar_in(g.data, at, t);
+}
+
+/// A scalar of GGUF type `t` at byte `at` of `d`, as f64.
+fn gguf_scalar_in(d: &tensor<u8, [?]>, at: i64, t: i64) -> f64 {
+    if t == 0 || t == 7 {
+        return d[at] as f64;
+    }
+    if t == 1 {
+        return (d[at] as i8) as f64;
+    }
+    if t == 2 {
+        return le_u16(d, at) as f64;
+    }
+    if t == 3 {
+        return (le_u16(d, at) as i16) as f64;
+    }
+    if t == 4 {
+        return le_u32(d, at) as f64;
+    }
+    if t == 5 {
+        return le_i32(d, at) as f64;
+    }
+    if t == 6 {
+        return le_f32(d, at) as f64;
+    }
+    if t == 10 {
+        return le_u64(d, at) as f64;
+    }
+    if t == 11 {
+        return le_i64(d, at) as f64;
+    }
+    if t == 12 {
+        return le_f64(d, at);
+    }
+    return 0.0 / 0.0;
+}
+
+/// Numeric (or boolean) metadata `key` as an integer, or `fallback`.
+fn gguf_int(g: &Gguf, key: str, fallback: i64) -> i64 {
+    let k = gguf_key(g, key);
+    if k < 0 {
+        return fallback;
+    }
+    let tf = gguf_type_at(g, k);
+    let t = le_u32(g.data, tf) as i64;
+    if t == 10 || t == 11 {
+        return le_i64(g.data, tf + 4);
+    }
+    if t > 7 && t != 12 {
+        return fallback;
+    }
+    return gguf_scalar(g, tf + 4, t) as i64;
+}
+
+/// Numeric metadata `key` as f64, or `fallback`.
+fn gguf_float(g: &Gguf, key: str, fallback: f64) -> f64 {
+    let k = gguf_key(g, key);
+    if k < 0 {
+        return fallback;
+    }
+    let tf = gguf_type_at(g, k);
+    let t = le_u32(g.data, tf) as i64;
+    if t == 8 || t == 9 {
+        return fallback;
+    }
+    return gguf_scalar(g, tf + 4, t);
+}
+
+/// String metadata `key` (empty if absent).
+fn gguf_str(g: &Gguf, key: str) -> tensor<u8, [?]> {
+    let k = gguf_key(g, key);
+    if k < 0 || le_u32(g.data, gguf_type_at(g, k)) != 8 as u32 {
+        return zeros(0);
+    }
+    return gguf_string_at(g, gguf_type_at(g, k) + 4);
+}
+
+/// The length of array metadata `key` (-1 if absent or not an array).
+fn gguf_arr_len(g: &Gguf, key: str) -> i64 {
+    let k = gguf_key(g, key);
+    if k < 0 || le_u32(g.data, gguf_type_at(g, k)) != 9 as u32 {
+        return -1;
+    }
+    return le_i64(g.data, gguf_type_at(g, k) + 8);
+}
+
+/// The byte offset of every element of array metadata `key` (for strings: use
+/// `gguf_string_at`).
+fn gguf_arr_offsets(g: &Gguf, key: str) -> tensor<i64, [?]> {
+    let n = max(gguf_arr_len(g, key), 0);
+    var out: tensor<i64, [?]> = zeros(n);
+    if n > 0 {
+        let tf = gguf_type_at(g, gguf_key(g, key));
+        let et = le_u32(g.data, tf + 4) as i64;
+        var at = tf + 16;
+        for i in 0..n {
+            out[i] = at;
+            at = gguf_skip(g.data, at, et);
+        }
+    }
+    return out;
+}
+
+/// Numeric array metadata `key` as f32 values (empty if absent).
+fn gguf_arr_f32(g: &Gguf, key: str) -> tensor<f32, [?]> {
+    let offs = gguf_arr_offsets(g, key);
+    var out: tensor<f32, [?]> = zeros(shape(offs, 0));
+    if shape(offs, 0) > 0 {
+        let et = le_u32(g.data, gguf_type_at(g, gguf_key(g, key)) + 4) as i64;
+        for i in 0..shape(offs, 0) {
+            out[i] = gguf_scalar(g, offs[i], et) as f32;
+        }
+    }
+    return out;
+}
+
+/// The number of tensors.
+fn gguf_tensor_count(g: &Gguf) -> i64 {
+    return shape(g.info, 0);
+}
+
+/// The name of tensor `i`.
+fn gguf_tensor_name(g: &Gguf, i: i64) -> tensor<u8, [?]> {
+    return gguf_string_at(g, g.info[i]);
+}
+
+/// The index of tensor `name`, or -1.
+fn gguf_tensor(g: &Gguf, name: str) -> i64 {
+    return gguf_find(g, bytes(name));
+}
+
+/// The index of the tensor named by bytes `name`, or -1.
+fn gguf_find(g: &Gguf, name: &tensor<u8, [?]>) -> i64 {
+    for i in 0..shape(g.info, 0) {
+        let at = g.info[i];
+        if bytes_eq(g.data, at + 8, at + 8 + le_i64(g.data, at), name) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/// Offset of the dimension count in tensor `i`'s directory entry.
+fn gguf_dims_at(g: &Gguf, i: i64) -> i64 {
+    return g.info[i] + 8 + le_i64(g.data, g.info[i]);
+}
+
+/// The rank of tensor `i`.
+fn gguf_rank(g: &Gguf, i: i64) -> i64 {
+    return le_u32(g.data, gguf_dims_at(g, i)) as i64;
+}
+
+/// Size `axis` of tensor `i` in row-major order (the reverse of ggml's `ne`).
+fn gguf_dim(g: &Gguf, i: i64, axis: i64) -> i64 {
+    let r = gguf_rank(g, i);
+    return le_i64(g.data, gguf_dims_at(g, i) + 4 + 8 * (r - 1 - axis));
+}
+
+/// The element count of tensor `i`.
+fn gguf_numel(g: &Gguf, i: i64) -> i64 {
+    var n: i64 = 1;
+    for a in 0..gguf_rank(g, i) {
+        n = n * gguf_dim(g, i, a);
+    }
+    return n;
+}
+
+/// The ggml encoding of tensor `i` (`GGML_Q4_K`, ...).
+fn gguf_kind(g: &Gguf, i: i64) -> i64 {
+    return le_u32(g.data, gguf_dims_at(g, i) + 4 + 8 * gguf_rank(g, i)) as i64;
+}
+
+/// The absolute byte offset of tensor `i`'s data.
+fn gguf_offset(g: &Gguf, i: i64) -> i64 {
+    return g.base + le_i64(g.data, gguf_dims_at(g, i) + 8 + 8 * gguf_rank(g, i));
+}
+
+/// True if tensor `i` can be decoded: a supported encoding, and its data is in the file.
+fn gguf_readable(g: &Gguf, i: i64) -> bool {
+    let t = gguf_kind(g, i);
+    let n = gguf_numel(g, i);
+    let e = ggml_block_elems(t);
+    return i >= 0 && e > 0 && n % e == 0 && gguf_offset(g, i) + ggml_bytes(t, n) <= shape(g.data, 0);
+}
+
+/// Tensor `name` decoded to flat f32 in row-major order (empty if absent or unreadable).
+fn gguf_f32(g: &Gguf, name: str) -> tensor<f32, [?]> {
+    return gguf_f32_at(g, gguf_tensor(g, name));
+}
+
+/// Tensor `i` decoded to flat f32 in row-major order (empty if `i` < 0 or unreadable).
+fn gguf_f32_at(g: &Gguf, i: i64) -> tensor<f32, [?]> {
+    var out: tensor<f32, [?]> = zeros(0);
+    if i < 0 || !gguf_readable(g, i) {
+        return out;
+    }
+    resize(out, gguf_numel(g, i));
+    ggml_decode(g.data, gguf_offset(g, i), gguf_kind(g, i), gguf_numel(g, i), out, 0);
+    return out;
+}
+
+/// Tensor `name` decoded to a `[rows, cols]` matrix (a vector becomes one row).
+fn gguf_matrix(g: &Gguf, name: str) -> tensor<f32, [?, ?]> {
+    return gguf_matrix_at(g, gguf_tensor(g, name));
+}
+
+/// Tensor `i` decoded to a `[rows, cols]` matrix (a vector becomes one row).
+fn gguf_matrix_at(g: &Gguf, i: i64) -> tensor<f32, [?, ?]> {
+    let v = gguf_f32_at(g, i);
+    if i >= 0 && gguf_rank(g, i) == 2 && shape(v, 0) > 0 {
+        return reshape(v, gguf_dim(g, i, 0), gguf_dim(g, i, 1));
+    }
+    return reshape(v, 1, shape(v, 0));
+}
+
+/// 2-D tensor `name` kept in its file encoding (empty if absent or unreadable).
+fn gguf_qmatrix(g: &Gguf, name: str) -> QMatrix {
+    let i = gguf_tensor(g, name);
+    if i < 0 || !gguf_readable(g, i) || gguf_rank(g, i) != 2 {
+        return QMatrix { kind: GGML_F32, rows: 0, cols: 0, data: zeros(0) };
+    }
+    let at = gguf_offset(g, i);
+    let n = ggml_bytes(gguf_kind(g, i), gguf_numel(g, i));
+    return QMatrix { kind: gguf_kind(g, i), rows: gguf_dim(g, i, 0), cols: gguf_dim(g, i, 1), data: bytes_slice(g.data, at, at + n) };
+}

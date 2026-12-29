@@ -1,0 +1,76 @@
+// std/llm.c2 and std/kvcache.c2: a llama.cpp GGUF against numpy logits, cached decoding,
+// saving and reloading, the int8 cache, a sliding window and attention sinks.
+// expect: 40 64 2 4 2 16 96 256 66880
+// expect: matches numpy: true 15 33
+// expect: cached decode: true 7 7
+// expect: true
+// expect: round trip: 40 true
+// expect: 16384 5120 true
+// expect: true 8 16 24
+// expect: true 8 27 35 30
+import "std/sample.c2";
+// A llama.cpp-layout GGUF (Q8_0, F16, F32 weights; 4 query heads sharing 2 key/value
+// heads) against float64 numpy logits stored in the file (scripts/gen_reference_files.py).
+let g = gguf_open("tests/data/tiny_llama.gguf");
+let m = llm_from_gguf(g);
+print(m.vocab, m.dim, m.layers, m.heads, m.kv_heads, m.head_dim, m.hidden, m.ctx, llm_params(m));
+let pf = gguf_arr_f32(g, "test.prompt");
+let want = gguf_arr_f32(g, "test.logits");
+var ids: tensor<i64, [?]> = zeros(shape(pf, 0));
+for i in 0..shape(pf, 0) {
+    ids[i] = pf[i] as i64;
+}
+let n = shape(ids, 0);
+let lg = llm_logits(m, ids);
+let d = lg - reshape(clone(want), n, m.vocab);
+print("matches numpy:", sum(relu(d) + relu(-d)) / (numel(d) as f32) < 0.00001, argmax(lg[0, ..]), argmax(lg[n - 1, ..]));
+// Decoding with the cache, one token at a time, gives the same logits.
+var c = llm_cache(m, 1, 16, false, 0);
+let pre = llm_forward(m, c, clone(ids[0..4]));
+var worst: f32 = 0.0;
+for p in 4..n {
+    let step = llm_forward(m, c, clone(ids[p..p + 1]));
+    let e = step - lg[p, ..];
+    worst = max(worst, sum(relu(e) + relu(-e)));
+}
+print("cached decode:", worst < 0.0001, c.len[0], c.pos[0]);
+// A model saved by std/llm loads back identically.
+var w = gguf_writer();
+llm_to_gguf(w, m, GGML_F32);
+print(gguf_save(w, "target/llm-test.gguf"));
+let m2 = llm_from_gguf(gguf_open("target/llm-test.gguf"));
+let d2 = llm_logits(m2, ids) - lg;
+print("round trip:", m2.vocab, sum(d2 * d2) == 0.0);
+var r = rng_new(21);
+let rm = llm_random(r, 40, 64, 2, 4, 2, 96);
+var seq: tensor<i64, [?]> = zeros(24);
+for i in 0..24 {
+    seq[i] = (i * 13 + 5) % 40;
+}
+// int8 cache: fa quarter of the bytes, logits within 1%.
+var cf = llm_cache(rm, 1, 32, false, 0);
+var c8 = llm_cache(rm, 1, 32, true, 0);
+let fa = llm_forward(rm, cf, seq);
+let fb = llm_forward(rm, c8, seq);
+let rel = sqrt(sum((fa - fb) * (fa - fb)) / sum(fa * fa));
+print(kv_bytes(cf), kv_bytes(c8), rel < 0.01);
+// Sliding window (1 layer, no sinks): logits equal fa fresh pass over the window alone,
+// since rotary attention depends only on relative positions.
+let m1 = llm_random(r, 40, 64, 1, 4, 2, 96);
+var cw = llm_cache(m1, 1, 8, false, 0);
+var wworst: f32 = 0.0;
+for p in 0..24 {
+    let wl = llm_forward(m1, cw, clone(seq[p..p + 1]));
+    let lo = max(0, p - 7);
+    let ref = llm_logits(m1, clone(seq[lo..p + 1]));
+    wworst = max(wworst, sum(relu(wl - ref[p - lo, ..]) + relu(ref[p - lo, ..] - wl)) / 40.0);
+}
+print(wworst < 0.0001, cw.len[0], cw.evicted[0], cw.pos[0]);
+// Attention sinks: the sfirst 2 entries survive eviction; generation runs past the cache.
+var cs = llm_cache(rm, 1, 8, false, 2);
+let k0 = clone(cs.k[0, 0, 0..2, .., ..]);
+let sfirst = llm_forward(rm, cs, clone(seq[0..4]));
+let kept = clone(cs.k[0, 0, 0..2, .., ..]);
+let out = generate(rm, cs, clone(seq[4..6]), 30, greedy(), r);
+let after = cs.k[0, 0, 0..2, .., ..] - kept;
+print(sum(after * after) == 0.0, cs.len[0], cs.evicted[0], cs.pos[0], shape(out, 0));

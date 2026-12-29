@@ -12,10 +12,10 @@ c2c — the C// (C-Slash-Slash) compiler
 
 USAGE:
     c2c build <file.c2> [-o <output>] [options]   Compile to a native executable
-    c2c run   <file.c2> [options]                 Compile and run immediately
+    c2c run   <file.c2> [options] [-- args]       Compile and run immediately
     c2c emit  <file.c2> [options]                 Print the generated C++20 (or CUDA) code
     c2c check <file.c2>                           Type-check only (no C++ build; fast, for editors)
-    c2c interp <file.c2>                          Run with the built-in interpreter (no C++ compiler needed)
+    c2c interp <file.c2> [-- args]                Run with the built-in interpreter (no C++ compiler needed)
     c2c fmt   [--check] <files or dirs...>        Format .c2 files in place (--check: only report)
     c2c fmt   -                                   Format standard input to standard output
 
@@ -49,6 +49,8 @@ struct Cli {
     ir: bool,
     grad: bool,
     opts: BuildOptions,
+    /// Arguments after `--`, for the program.
+    prog_args: Vec<String>,
 }
 
 fn parse_args(args: &[String]) -> Result<Cli, String> {
@@ -57,9 +59,14 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
     let (mut input, mut output, mut ir, mut grad) = (None, None, false, false);
     let mut opts = BuildOptions::default();
     opts.codegen.line_directives = true;
+    let mut prog_args = Vec::new();
     while let Some(arg) = iter.next() {
         let mut value = |what: &str| iter.next().cloned().ok_or(format!("`{arg}` needs {what}"));
         match arg.as_str() {
+            "--" => {
+                prog_args = iter.by_ref().cloned().collect();
+                break;
+            }
             "-o" => output = Some(PathBuf::from(value("a path")?)),
             "--cxx" => opts.cxx = Some(value("a compiler")?),
             "-l" => opts.libs.push(value("a library name")?),
@@ -89,7 +96,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
     if input.extension().and_then(|e| e.to_str()) != Some("c2") {
         return Err(format!("`{}` is not a .c2 file", input.display()));
     }
-    Ok(Cli { command, input, output, ir, grad, opts })
+    Ok(Cli { command, input, output, ir, grad, opts, prog_args })
 }
 
 fn main() {
@@ -153,7 +160,7 @@ fn cmd_run(cli: &Cli) -> i32 {
     if let Err(e) = driver::build_file(&cli.input, &exe, &cli.opts) {
         return report(&e);
     }
-    let status = Command::new(absolute(&exe)).status();
+    let status = Command::new(absolute(&exe)).args(&cli.prog_args).status();
     if cli.output.is_none() {
         let _ = std::fs::remove_file(&exe);
     }

@@ -14,6 +14,9 @@ final class Native {
 
     static native void cancel();
 
+    /** What the running program has printed so far. */
+    static native byte[] output();
+
     static native byte[] format(byte[] source);
 
     static native byte[] examples();

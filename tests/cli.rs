@@ -58,7 +58,7 @@ fn emit_prints_cpp() {
     let path = scratch("emit.c2", "let x = 1;\nprint(x);");
     let out = c2c(&["emit", path.to_str().unwrap()]);
     let cpp = stdout(&out);
-    assert!(cpp.contains("int main()") && cpp.contains("v_x"), "{cpp}");
+    assert!(cpp.contains("int main(int argc, char** argv)") && cpp.contains("v_x"), "{cpp}");
 }
 
 #[test]

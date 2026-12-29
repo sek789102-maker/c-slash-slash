@@ -6,7 +6,7 @@
 use super::expr::expect_type;
 use super::place::Access;
 use super::{ConstVal, Sema, MAX_RANK};
-use crate::ast::Expr;
+use crate::ast::{Expr, ExprKind};
 use crate::diagnostics::{err, CompileError, Result};
 use crate::token::Span;
 use crate::types::{Dim, Kind, Storage, Type};
@@ -160,6 +160,15 @@ impl Sema {
                 Type::VOID
             }
             "resize" => {
+                if let ExprKind::Var(v) = &args[0].kind {
+                    if self.lookup(v).is_some_and(|(b, _)| b.by_ref) {
+                        return err(
+                            format!("`resize` cannot resize `{v}`: a `&mut` tensor parameter may be a view of another tensor"),
+                            args[0].span,
+                        )
+                        .map_err(|e: CompileError| e.with_help("return the resized tensor, or pass a struct that holds it"));
+                    }
+                }
                 let t = self.place_access(&mut args[0], Access::Write)?;
                 let Some((_, dims, Storage::Heap)) = t.as_tensor() else {
                     return err(format!("`resize` needs a dynamic (heap) tensor variable, found `{t}`"), args[0].span);

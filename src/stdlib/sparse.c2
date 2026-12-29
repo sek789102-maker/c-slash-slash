@@ -1,0 +1,234 @@
+// std/sparse.c2 — sparse matrices in CSR form (compressed sparse row: per row, the
+// column indices and values of its nonzeros). Conversions, products with dense
+// matrices and vectors (parallel over rows), transpose, magnitude pruning, and a
+// differentiable `spmm`: `grad` flows to the dense operand and to the stored values.
+
+/// A `rows` x `cols` matrix; row `i`'s nonzeros are entries `ptr[i]..ptr[i + 1]` of
+/// `idx` (column, increasing) and `val`.
+struct Csr {
+    rows: i64,
+    cols: i64,
+    ptr: tensor<i64, [?]>,
+    idx: tensor<i64, [?]>,
+    val: tensor<f32, [?]>,
+}
+
+/// The number of stored entries.
+fn csr_nnz(s: &Csr) -> i64 {
+    return shape(s.val, 0);
+}
+
+/// The entries of `a` whose magnitude exceeds `threshold`.
+fn csr_from_dense(a: &tensor<f32, [?, ?]>, threshold: f32) -> Csr {
+    let rows = shape(a, 0);
+    let cols = shape(a, 1);
+    var ptr: tensor<i64, [?]> = zeros(rows + 1);
+    for i in 0..rows {
+        var n: i64 = 0;
+        for j in 0..cols {
+            if abs(a[i, j]) > threshold {
+                n += 1;
+            }
+        }
+        ptr[i + 1] = ptr[i] + n;
+    }
+    var idx: tensor<i64, [?]> = zeros(ptr[rows]);
+    var val: tensor<f32, [?]> = zeros(ptr[rows]);
+    parallel for i in 0..rows {
+        var at = ptr[i];
+        for j in 0..cols {
+            if abs(a[i, j]) > threshold {
+                idx[at] = j;
+                val[at] = a[i, j];
+                at += 1;
+            }
+        }
+    }
+    return Csr { rows: rows, cols: cols, ptr: ptr, idx: idx, val: val };
+}
+
+/// From coordinates (`r[k]`, `c[k]`, `v[k]`) in any order; duplicates are summed.
+fn csr_from_coo(rows: i64, cols: i64, r: &tensor<i64, [?]>, c: &tensor<i64, [?]>, v: &tensor<f32, [?]>) -> Csr {
+    let n = shape(r, 0);
+    var count: tensor<i64, [?]> = zeros(rows + 1);
+    for k in 0..n {
+        count[r[k] + 1] += 1;
+    }
+    for i in 0..rows {
+        count[i + 1] += count[i];
+    }
+    // Bucket by row, then sort each row by column and merge duplicates.
+    var col: tensor<i64, [?]> = zeros(n);
+    var vals: tensor<f32, [?]> = zeros(n);
+    var fill = clone(count);
+    for k in 0..n {
+        col[fill[r[k]]] = c[k];
+        vals[fill[r[k]]] = v[k];
+        fill[r[k]] += 1;
+    }
+    var ptr: tensor<i64, [?]> = zeros(rows + 1);
+    var out = 0;
+    for i in 0..rows {
+        for a in count[i] + 1..count[i + 1] {
+            var b = a;
+            while b > count[i] && col[b - 1] > col[b] {
+                let tc = col[b];
+                col[b] = col[b - 1];
+                col[b - 1] = tc;
+                let tv = vals[b];
+                vals[b] = vals[b - 1];
+                vals[b - 1] = tv;
+                b -= 1;
+            }
+        }
+        for a in count[i]..count[i + 1] {
+            if out > ptr[i] && col[out - 1] == col[a] {
+                vals[out - 1] += vals[a];
+            } else {
+                col[out] = col[a];
+                vals[out] = vals[a];
+                out += 1;
+            }
+        }
+        ptr[i + 1] = out;
+    }
+    resize(col, out);
+    resize(vals, out);
+    return Csr { rows: rows, cols: cols, ptr: ptr, idx: col, val: vals };
+}
+
+/// The dense matrix.
+fn csr_to_dense(s: &Csr) -> tensor<f32, [?, ?]> {
+    var a: tensor<f32, [?, ?]> = zeros(s.rows, s.cols);
+    for i in 0..s.rows {
+        for k in s.ptr[i]..s.ptr[i + 1] {
+            a[i, s.idx[k]] = s.val[k];
+        }
+    }
+    return a;
+}
+
+/// The transpose (also CSR).
+fn csr_transpose(s: &Csr) -> Csr {
+    var ptr: tensor<i64, [?]> = zeros(s.cols + 1);
+    for k in 0..csr_nnz(s) {
+        ptr[s.idx[k] + 1] += 1;
+    }
+    for j in 0..s.cols {
+        ptr[j + 1] += ptr[j];
+    }
+    var fill = clone(ptr);
+    var idx: tensor<i64, [?]> = zeros(csr_nnz(s));
+    var val: tensor<f32, [?]> = zeros(csr_nnz(s));
+    for i in 0..s.rows {
+        for k in s.ptr[i]..s.ptr[i + 1] {
+            let j = s.idx[k];
+            idx[fill[j]] = i;
+            val[fill[j]] = s.val[k];
+            fill[j] += 1;
+        }
+    }
+    return Csr { rows: s.cols, cols: s.rows, ptr: ptr, idx: idx, val: val };
+}
+
+/// `s @ x` for a vector `x`.
+fn spmv(s: &Csr, x: &tensor<f32, [?]>) -> tensor<f32, [?]> {
+    var y: tensor<f32, [?]> = zeros(s.rows);
+    parallel for i in 0..s.rows {
+        var acc: f32 = 0.0;
+        for k in s.ptr[i]..s.ptr[i + 1] {
+            acc += s.val[k] * x[s.idx[k]];
+        }
+        y[i] = acc;
+    }
+    return y;
+}
+
+/// The backward rule of `spmm`: `db += transpose(s) @ g`; each stored value's gradient
+/// is the dot product of its row of `g` and its column's row of `b`.
+fn spmm_grad(s: &Csr, b: &tensor<f32, [?, ?]>, g: &tensor<f32, [?, ?]>, ds: &mut Csr, db: &mut tensor<f32, [?, ?]>) {
+    let n = shape(b, 1);
+    parallel for i in 0..s.rows {
+        for k in s.ptr[i]..s.ptr[i + 1] {
+            var acc: f32 = 0.0;
+            for c in 0..n {
+                acc += g[i, c] * b[s.idx[k], c];
+            }
+            ds.val[k] += acc;
+        }
+    }
+    db += spmm_plain(csr_transpose(s), g);
+}
+
+/// `s @ b` without a derivative rule (rows in parallel).
+fn spmm_plain(s: &Csr, b: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    let n = shape(b, 1);
+    var y: tensor<f32, [?, ?]> = zeros(s.rows, n);
+    parallel for i in 0..s.rows {
+        for k in s.ptr[i]..s.ptr[i + 1] {
+            let w = s.val[k];
+            let j = s.idx[k];
+            for c in 0..n {
+                y[i, c] += w * b[j, c];
+            }
+        }
+    }
+    return y;
+}
+
+/// `s @ b` for a dense `b` `[cols, n]`; differentiable in `b` and in `s.val`.
+@grad(spmm_grad) fn spmm(s: &Csr, b: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    return spmm_plain(s, b);
+}
+
+/// The magnitude threshold that zeroes the `sparsity` fraction (0..1) of `w`'s entries.
+fn prune_threshold(w: &tensor<f32, [?, ?]>, sparsity: f32) -> f32 {
+    let n = numel(w);
+    var mags: tensor<f32, [?]> = zeros(n);
+    for i in 0..shape(w, 0) {
+        for j in 0..shape(w, 1) {
+            mags[i * shape(w, 1) + j] = abs(w[i, j]);
+        }
+    }
+    let cut = min(max((sparsity * n as f32) as i64, 0), n);
+    if cut == 0 {
+        return -1.0;
+    }
+    // Quickselect for the cut-th smallest magnitude.
+    var lo: i64 = 0;
+    var hi = n - 1;
+    let want = cut - 1;
+    while lo < hi {
+        let pivot = mags[(lo + hi) / 2];
+        var i = lo;
+        var j = hi;
+        while i <= j {
+            while mags[i] < pivot {
+                i += 1;
+            }
+            while mags[j] > pivot {
+                j -= 1;
+            }
+            if i <= j {
+                let tmp = mags[i];
+                mags[i] = mags[j];
+                mags[j] = tmp;
+                i += 1;
+                j -= 1;
+            }
+        }
+        if want <= j {
+            hi = j;
+        } else if want >= i {
+            lo = i;
+        } else {
+            return mags[want];
+        }
+    }
+    return mags[want];
+}
+
+/// Magnitude pruning: `w` without (about) its `sparsity` fraction of smallest entries.
+fn prune(w: &tensor<f32, [?, ?]>, sparsity: f32) -> Csr {
+    return csr_from_dense(w, prune_threshold(w, sparsity));
+}

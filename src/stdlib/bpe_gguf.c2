@@ -1,0 +1,216 @@
+// std/bpe_gguf.c2 — byte-level BPE tokenizers in GGUF files (`tokenizer.ggml.model`
+// "gpt2"), the form llama.cpp keeps those of GPT-2, Llama 3, Qwen and SmolLM in: token
+// strings and merges ("a b") written with GPT-2's byte-to-character map (a space is
+// "Ġ"). `tokenizer.ggml.pre` "llama-bpe" selects Llama 3's pre-tokenizer, anything else
+// GPT-2's.
+
+import "std/bpe.c2";
+import "std/gguf.c2";
+import "std/json.c2";
+
+/// True for the bytes GPT-2's map keeps as themselves.
+fn gpt2_kept(b: i64) -> bool {
+    return (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255);
+}
+
+/// The character GPT-2's map writes each byte as (the others in order from 256).
+fn gpt2_chars() -> tensor<i64, [?]> {
+    var map: tensor<i64, [?]> = zeros(256);
+    var n: i64 = 0;
+    for b in 0..256 {
+        map[b] = b;
+        if !gpt2_kept(b) {
+            map[b] = 256 + n;
+            n += 1;
+        }
+    }
+    return map;
+}
+
+/// Byte of each character code below 324 (-1 for codes the map does not produce).
+fn gpt2_bytes() -> tensor<i64, [?]> {
+    let map = gpt2_chars();
+    var inv: tensor<i64, [?]> = zeros(324);
+    for c in 0..324 {
+        inv[c] = -1;
+    }
+    for b in 0..256 {
+        inv[map[b]] = b;
+    }
+    return inv;
+}
+
+/// Appends the bytes that mapped string `s[from..to]` stands for (characters outside the
+/// map, as in special tokens, are kept as UTF-8).
+fn gpt2_unmap(out: &mut Buf, s: &tensor<u8, [?]>, from: i64, to: i64, inv: &tensor<i64, [?]>) {
+    var i = from;
+    while i < to {
+        let c = s[i] as i64;
+        var cp = c;
+        var len: i64 = 1;
+        if c >= 240 {
+            len = 4;
+            cp = c - 240;
+        } else if c >= 224 {
+            len = 3;
+            cp = c - 224;
+        } else if c >= 192 {
+            len = 2;
+            cp = c - 192;
+        }
+        for k in 1..len {
+            cp = cp * 64 + (s[min(i + k, to - 1)] as i64) % 64;
+        }
+        if cp < 324 && inv[cp] >= 0 {
+            buf_byte(out, inv[cp] as u8);
+        } else {
+            for k in i..min(i + len, to) {
+                buf_byte(out, s[k]);
+            }
+        }
+        i += len;
+    }
+}
+
+/// FNV-1a hash of `b[from..to]`.
+fn bytes_hash(b: &tensor<u8, [?]>, from: i64, to: i64) -> i64 {
+    var h: i64 = 2166136261;
+    for i in from..to {
+        h = ((h ^ (b[i] as i64)) * 16777619) % 4294967296;
+    }
+    return h;
+}
+
+/// A hash table of the tokens of `text` / `ends`: slot -> token id, -1 empty.
+fn token_table(text: &tensor<u8, [?]>, ends: &tensor<i64, [?]>) -> tensor<i64, [?]> {
+    var cap: i64 = 16;
+    while cap < 2 * shape(ends, 0) {
+        cap = cap * 2;
+    }
+    var slots: tensor<i64, [?]> = zeros(cap);
+    for s in 0..cap {
+        slots[s] = -1;
+    }
+    var start: i64 = 0;
+    for id in 0..shape(ends, 0) {
+        var s = bytes_hash(text, start, ends[id]) % cap;
+        while slots[s] >= 0 {
+            s = (s + 1) % cap;
+        }
+        slots[s] = id;
+        start = ends[id];
+    }
+    return slots;
+}
+
+/// The token whose bytes are `b[from..to]`, or -1.
+fn token_find(slots: &tensor<i64, [?]>, text: &tensor<u8, [?]>, ends: &tensor<i64, [?]>, b: &tensor<u8, [?]>, from: i64, to: i64) -> i64 {
+    let cap = shape(slots, 0);
+    var s = bytes_hash(b, from, to) % cap;
+    while slots[s] >= 0 {
+        let id = slots[s];
+        var start: i64 = 0;
+        if id > 0 {
+            start = ends[id - 1];
+        }
+        if ends[id] - start == to - from && bytes_eq(b, from, to, bytes_slice(text, start, ends[id])) {
+            return id;
+        }
+        s = (s + 1) % cap;
+    }
+    return -1;
+}
+
+/// The tokenizer of a GGUF file; vocabulary size 0 if it has none of this kind or a
+/// merge names an unknown token.
+fn bpe_from_gguf(g: &Gguf) -> Bpe {
+    let model = gguf_str(g, "tokenizer.ggml.model");
+    let pre_name = gguf_str(g, "tokenizer.ggml.pre");
+    var pre = PRE_GPT2;
+    if shape(pre_name, 0) == 9 && bytes_at(pre_name, 0, "llama-bpe") {
+        pre = PRE_LLAMA3;
+    }
+    let inv = gpt2_bytes();
+    let toks = gguf_arr_offsets(g, "tokenizer.ggml.tokens");
+    let merges = gguf_arr_offsets(g, "tokenizer.ggml.merges");
+    let v = shape(toks, 0);
+    var ok = shape(model, 0) == 4 && bytes_at(model, 0, "gpt2") && v > 0;
+    var text = buf_new();
+    var ends: tensor<i64, [?]> = zeros(v);
+    for id in 0..v {
+        let at = toks[id];
+        gpt2_unmap(text, g.data, at + 8, at + 8 + le_i64(g.data, at), inv);
+        ends[id] = text.len;
+    }
+    let tb = buf_bytes(text);
+    let slots = token_table(tb, ends);
+    let m = shape(merges, 0);
+    var left: tensor<i64, [?]> = zeros(m);
+    var right: tensor<i64, [?]> = zeros(m);
+    var result: tensor<i64, [?]> = zeros(m);
+    for k in 0..m {
+        let at = merges[k];
+        let from = at + 8;
+        let to = from + le_i64(g.data, at);
+        var sp = from;
+        while sp < to && g.data[sp] != 32 {
+            sp += 1;
+        }
+        var a = buf_new();
+        gpt2_unmap(a, g.data, from, sp, inv);
+        let la = a.len;
+        gpt2_unmap(a, g.data, min(sp + 1, to), to, inv);
+        let ab = buf_bytes(a);
+        left[k] = token_find(slots, tb, ends, ab, 0, la);
+        right[k] = token_find(slots, tb, ends, ab, la, shape(ab, 0));
+        result[k] = token_find(slots, tb, ends, ab, 0, shape(ab, 0));
+        ok = ok && left[k] >= 0 && right[k] >= 0 && result[k] >= 0;
+    }
+    var byte_tok: tensor<i64, [?]> = zeros(256);
+    var one: tensor<u8, [?]> = zeros(1);
+    for b in 0..256 {
+        one[0] = b as u8;
+        byte_tok[b] = token_find(slots, tb, ends, one, 0, 1);
+        ok = ok && byte_tok[b] >= 0;
+    }
+    if !ok {
+        var none: tensor<i64, [?]> = zeros(0);
+        return bpe_build(zeros(0), none, none, none, none, byte_tok, pre);
+    }
+    return bpe_build(tb, ends, left, right, result, byte_tok, pre);
+}
+
+/// Appends token bytes `b` written with GPT-2's map (`map` from `gpt2_chars`).
+fn gpt2_map(out: &mut Buf, b: &tensor<u8, [?]>, map: &tensor<i64, [?]>) {
+    for i in 0..shape(b, 0) {
+        buf_utf8(out, map[b[i] as i64]);
+    }
+}
+
+/// Adds the tokenizer to a GGUF file in llama.cpp's form.
+fn bpe_to_gguf(w: &mut GgufWriter, b: &Bpe) {
+    gguf_add_str(w, "tokenizer.ggml.model", "gpt2");
+    if b.pre == PRE_LLAMA3 {
+        gguf_add_str(w, "tokenizer.ggml.pre", "llama-bpe");
+    } else {
+        gguf_add_str(w, "tokenizer.ggml.pre", "gpt2");
+    }
+    let map = gpt2_chars();
+    var text = buf_new();
+    var ends: tensor<i64, [?]> = zeros(bpe_vocab(b));
+    for id in 0..bpe_vocab(b) {
+        gpt2_map(text, bpe_token(b, id), map);
+        ends[id] = text.len;
+    }
+    gguf_add_strings(w, "tokenizer.ggml.tokens", buf_bytes(text), ends);
+    let m = shape(b.left, 0);
+    var mt = buf_new();
+    var me: tensor<i64, [?]> = zeros(m);
+    for k in 0..m {
+        gpt2_map(mt, bpe_token(b, b.left[k]), map);
+        buf_byte(mt, 32);
+        gpt2_map(mt, bpe_token(b, b.right[k]), map);
+        me[k] = mt.len;
+    }
+    gguf_add_strings(w, "tokenizer.ggml.merges", buf_bytes(mt), me);
+}

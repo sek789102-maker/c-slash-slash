@@ -1,0 +1,124 @@
+// std/gguf_writer.c2 — writing GGUF files (version 3, 32-byte alignment): metadata and
+// tensors in any encoding std/ggml.c2 can produce. Import std/gguf.c2.
+
+import "std/binary.c2";
+import "std/ggml.c2";
+
+/// A file being written.
+struct GgufWriter {
+    kv: Buf,
+    n_kv: i64,
+    info: Buf,
+    n_tensors: i64,
+    data: Buf,
+}
+
+/// An empty file.
+fn gguf_writer() -> GgufWriter {
+    return GgufWriter { kv: buf_new(), n_kv: 0, info: buf_new(), n_tensors: 0, data: buf_new() };
+}
+
+/// Appends a GGUF string (u64 length, bytes).
+fn gguf_put_string(b: &mut Buf, s: &tensor<u8, [?]>) {
+    buf_u64(b, shape(s, 0) as u64);
+    buf_add(b, s);
+}
+
+/// Appends a metadata key and its value type.
+fn gguf_put_key(w: &mut GgufWriter, key: str, t: i64) {
+    gguf_put_string(w.kv, bytes(key));
+    buf_u32(w.kv, t as u32);
+    w.n_kv += 1;
+}
+
+/// Adds string metadata.
+fn gguf_add_str(w: &mut GgufWriter, key: str, value: str) {
+    gguf_put_key(w, key, 8);
+    gguf_put_string(w.kv, bytes(value));
+}
+
+/// Adds u32 metadata.
+fn gguf_add_u32(w: &mut GgufWriter, key: str, value: i64) {
+    gguf_put_key(w, key, 4);
+    buf_u32(w.kv, value as u32);
+}
+
+/// Adds f32 metadata.
+fn gguf_add_f32(w: &mut GgufWriter, key: str, value: f32) {
+    gguf_put_key(w, key, 6);
+    buf_f32(w.kv, value);
+}
+
+/// Adds an array of strings given as concatenated bytes and end offsets.
+fn gguf_add_strings(w: &mut GgufWriter, key: str, text: &tensor<u8, [?]>, ends: &tensor<i64, [?]>) {
+    gguf_put_key(w, key, 9);
+    buf_u32(w.kv, 8 as u32);
+    buf_u64(w.kv, shape(ends, 0) as u64);
+    var start: i64 = 0;
+    for i in 0..shape(ends, 0) {
+        gguf_put_string(w.kv, bytes_slice(text, start, ends[i]));
+        start = ends[i];
+    }
+}
+
+/// Adds an array of f32.
+fn gguf_add_f32s(w: &mut GgufWriter, key: str, v: &tensor<f32, [?]>) {
+    gguf_put_key(w, key, 9);
+    buf_u32(w.kv, 6 as u32);
+    buf_u64(w.kv, shape(v, 0) as u64);
+    for i in 0..shape(v, 0) {
+        buf_f32(w.kv, v[i]);
+    }
+}
+
+/// Adds tensor `name` from row-major `values` with dims `[rows, cols]` (`rows` = 0 for
+/// a vector) in encoding `kind`.
+fn gguf_add_values(w: &mut GgufWriter, name: str, values: &tensor<f32, [?]>, rows: i64, cols: i64, kind: i64) {
+    gguf_add_named(w, bytes(name), values, rows, cols, kind);
+}
+
+/// `gguf_add_values` with the name given as bytes.
+fn gguf_add_named(w: &mut GgufWriter, name: &tensor<u8, [?]>, values: &tensor<f32, [?]>, rows: i64, cols: i64, kind: i64) {
+    while w.data.len % 32 != 0 {
+        buf_byte(w.data, 0);
+    }
+    gguf_put_string(w.info, name);
+    if rows == 0 {
+        buf_u32(w.info, 1 as u32);
+        buf_u64(w.info, cols as u64);
+    } else {
+        buf_u32(w.info, 2 as u32);
+        buf_u64(w.info, cols as u64);
+        buf_u64(w.info, rows as u64);
+    }
+    buf_u32(w.info, kind as u32);
+    buf_u64(w.info, w.data.len as u64);
+    ggml_encode(w.data, values, 0, shape(values, 0), kind);
+    w.n_tensors += 1;
+}
+
+/// Adds a weight matrix in encoding `kind` (columns a multiple of its block size).
+fn gguf_add_matrix(w: &mut GgufWriter, name: str, m: &tensor<f32, [?, ?]>, kind: i64) {
+    gguf_add_values(w, name, reshape(clone(m), numel(m)), shape(m, 0), shape(m, 1), kind);
+}
+
+/// Adds an F32 vector.
+fn gguf_add_vector(w: &mut GgufWriter, name: str, v: &tensor<f32, [?]>) {
+    gguf_add_values(w, name, v, 0, shape(v, 0), GGML_F32);
+}
+
+/// Writes the file (version 3, 32-byte alignment).
+fn gguf_save(w: &GgufWriter, path: str) -> bool {
+    var out = buf_new();
+    buf_str(out, "GGUF");
+    buf_u32(out, 3 as u32);
+    buf_u64(out, w.n_tensors as u64);
+    buf_u64(out, w.n_kv as u64);
+    buf_add(out, buf_bytes(w.kv));
+    buf_add(out, buf_bytes(w.info));
+    while out.len % 32 != 0 {
+        buf_byte(out, 0);
+    }
+    buf_add(out, buf_bytes(w.data));
+    return write_file(path, buf_bytes(out));
+}

@@ -53,6 +53,13 @@ impl Gen<'_> {
             self.function(f);
         }
         self.main(&p.main);
+        // Socket support only for programs that use it.
+        if self.out.contains("c2rt::tcp_") {
+            let end = "// ---- end prelude ----\n";
+            if let Some(at) = self.out.find(end) {
+                self.out.insert_str(at, crate::runtime::NET);
+            }
+        }
     }
 
     fn struct_def(&mut self, s: &StructDecl, p: &Program, done: &mut HashSet<String>) {
@@ -124,8 +131,9 @@ impl Gen<'_> {
     }
 
     fn main(&mut self, body: &[crate::ast::Stmt]) {
-        self.line("int main() {");
+        self.line("int main(int argc, char** argv) {");
         self.indent += 1;
+        self.line("c2rt::set_args(argc, argv);");
         self.depth = 0;
         self.stmts(body);
         self.line("std::fflush(stdout);");

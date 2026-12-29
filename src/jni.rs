@@ -9,7 +9,7 @@
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// `JNIEnv*`: a pointer to the pointer to the function table.
 type Env = *const *const *const c_void;
@@ -31,6 +31,8 @@ pub const EXAMPLES: &[(&str, &str)] = &[
     ("tensor_ops.c2", include_str!("../examples/tensor_ops.c2")),
     ("stdlib_tour.c2", include_str!("../examples/stdlib_tour.c2")),
     ("gpu_saxpy.c2", include_str!("../examples/gpu_saxpy.c2")),
+    ("tiny_llm.c2", include_str!("../examples/tiny_llm.c2")),
+    ("llm_server.c2", include_str!("../examples/llm_server.c2")),
 ];
 
 /// Files the examples import (`import "lib/geometry.c2";`).
@@ -41,15 +43,34 @@ fn cancel_flag() -> &'static Arc<AtomicBool> {
     FLAG.get_or_init(|| Arc::new(AtomicBool::new(false)))
 }
 
+/// The output of the running program so far.
+fn live_output() -> &'static Arc<Mutex<Vec<u8>>> {
+    static LIVE: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
+    LIVE.get_or_init(|| Arc::new(Mutex::new(Vec::new())))
+}
+
+/// What the running program has printed so far (up to its last complete character).
+pub fn output() -> String {
+    let live = live_output().lock().unwrap();
+    let valid = match std::str::from_utf8(&live) {
+        Ok(_) => live.len(),
+        Err(e) => e.valid_up_to(),
+    };
+    String::from_utf8_lossy(&live[..valid]).into_owned()
+}
+
 /// Runs `source`; the result is `"<exit code>\n<stdout length>\n<stdout><error>"`.
 pub fn run(source: &str, tmp_dir: &str) -> String {
     cancel_flag().store(false, Ordering::Relaxed);
+    live_output().lock().unwrap().clear();
     let opts = crate::interp::Options {
         tmp_dir: (!tmp_dir.is_empty()).then(|| tmp_dir.into()),
         max_output: 4 << 20,
         cancel: Some(cancel_flag().clone()),
         files: LIB_FILES.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect(),
         nan_check: false,
+        live: Some(live_output().clone()),
+        ..Default::default()
     };
     let outcome = catch_unwind(AssertUnwindSafe(|| crate::interp::run_source("main.c2", source, &opts)))
         .unwrap_or_else(|_| crate::interp::Outcome {
@@ -115,6 +136,13 @@ pub unsafe extern "system" fn Java_dev_c2lang_app_Native_run(env: Env, _class: O
 }
 
 /// # Safety
+/// Called by the JVM with a valid `JNIEnv`, from any thread.
+#[no_mangle]
+pub unsafe extern "system" fn Java_dev_c2lang_app_Native_output(env: Env, _class: Obj) -> Obj {
+    new_bytes(env, &output())
+}
+
+/// # Safety
 /// Called by the JVM.
 #[no_mangle]
 pub unsafe extern "system" fn Java_dev_c2lang_app_Native_cancel(_env: Env, _class: Obj) {
@@ -147,9 +175,15 @@ pub unsafe extern "system" fn Java_dev_c2lang_app_Native_version(env: Env, _clas
 mod tests {
     use super::*;
 
+/// Bundled examples this test leaves out: `tiny_llm` trains for minutes in a
+/// debug build (tests/examples.rs runs it compiled; its interpreted output is checked
+/// by hand with a release build) and `llm_server` serves until stopped (tests/server.rs
+/// drives it).
+const LONG_RUNNING: &[&str] = &["tiny_llm.c2", "llm_server.c2"];
+
     #[test]
     fn bundled_examples_run_like_the_compiled_programs() {
-        for (name, src) in EXAMPLES {
+        for (name, src) in EXAMPLES.iter().filter(|(n, _)| !LONG_RUNNING.contains(n)) {
             let out = run(src, "");
             let (code, rest) = out.split_once('\n').unwrap();
             let (len, rest) = rest.split_once('\n').unwrap();
@@ -158,6 +192,7 @@ mod tests {
             let stem = name.trim_end_matches(".c2");
             let want = std::fs::read_to_string(format!("{}/tests/expected/{stem}.out", env!("CARGO_MANIFEST_DIR"))).unwrap();
             assert_eq!(stdout, want, "{name}");
+            assert_eq!(output(), want, "{name}: live output");
         }
     }
 

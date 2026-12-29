@@ -1,0 +1,237 @@
+// std/batch.c2 — continuous batching (iteration-level scheduling, Orca, Yu et al., 2022).
+//
+// Requests wait in a queue; whenever a cache slot is free the next one starts. Every
+// step runs one batched `llm_step` over all running requests: up to `chunk` prompt
+// tokens for a request still reading its prompt (chunked prefill), or the last generated
+// token for one that is decoding. A request ends at its token budget or at `stop`, and
+// frees its slot for the queue at once, so short and long requests share the batch.
+
+import "std/sample.c2";
+
+/// Requests and their state; request `i`'s prompt is `prompts[starts[i]..starts[i + 1]]`;
+/// `row[i]` is the logits row of its next token after `batch_forward` (-1: none yet).
+struct Batch {
+    prompts: tensor<i64, [?]>,
+    starts: tensor<i64, [?]>,
+    budget: tensor<i64, [?]>,
+    temp: tensor<f32, [?]>,
+    top_k: tensor<i64, [?]>,
+    top_p: tensor<f32, [?]>,
+    row: tensor<i64, [?]>,
+    out: tensor<i64, [?, ?]>,
+    made: tensor<i64, [?]>,
+    fed: tensor<i64, [?]>,
+    slot: tensor<i64, [?]>,
+    owner: tensor<i64, [?]>,
+    count: i64,
+    chunk: i64,
+    stop: i64,
+    steps: i64,
+    rows: i64,
+}
+
+/// An empty queue for `slots` slots, prompt chunks of up to `chunk` tokens, at most
+/// `max_new` tokens per request, ending early at token `stop` (-1: never).
+fn batch_new(slots: i64, chunk: i64, max_new: i64, stop: i64) -> Batch {
+    var owner: tensor<i64, [?]> = zeros(slots);
+    for s in 0..slots {
+        owner[s] = -1;
+    }
+    var starts: tensor<i64, [?]> = zeros(1);
+    return Batch {
+        prompts: zeros(0),
+        starts: starts,
+        budget: zeros(0),
+        temp: zeros(0),
+        top_k: zeros(0),
+        top_p: zeros(0),
+        row: zeros(0),
+        out: zeros(0, max_new),
+        made: zeros(0),
+        fed: zeros(0),
+        slot: zeros(0),
+        owner: owner,
+        count: 0,
+        chunk: chunk,
+        stop: stop,
+        steps: 0,
+        rows: 0,
+    };
+}
+
+/// Queues `prompt` (at least one token) for up to `n` new tokens drawn by `s`; returns
+/// its id.
+fn batch_add(b: &mut Batch, prompt: &tensor<i64, [?]>, n: i64, s: &Sampler) -> i64 {
+    let id = b.count;
+    let at = shape(b.prompts, 0);
+    let len = shape(prompt, 0);
+    resize(b.prompts, at + len);
+    b.prompts[at..at + len] = prompt;
+    resize(b.starts, id + 2);
+    b.starts[id + 1] = at + len;
+    resize(b.budget, id + 1);
+    b.budget[id] = min(n, shape(b.out, 1));
+    resize(b.out, id + 1, shape(b.out, 1));
+    resize(b.made, id + 1);
+    resize(b.fed, id + 1);
+    resize(b.slot, id + 1);
+    resize(b.temp, id + 1);
+    resize(b.top_k, id + 1);
+    resize(b.top_p, id + 1);
+    resize(b.row, id + 1);
+    b.temp[id] = s.temp;
+    b.top_k[id] = s.top_k;
+    b.top_p[id] = s.top_p;
+    b.row[id] = -1;
+    b.made[id] = 0;
+    b.fed[id] = 0;
+    b.slot[id] = -1;
+    b.count += 1;
+    return id;
+}
+
+/// Forgets every request (call when none is running or waiting).
+fn batch_clear(b: &mut Batch) {
+    resize(b.prompts, 0);
+    resize(b.starts, 1);
+    resize(b.budget, 0);
+    resize(b.temp, 0);
+    resize(b.top_k, 0);
+    resize(b.top_p, 0);
+    resize(b.row, 0);
+    resize(b.out, 0, shape(b.out, 1));
+    resize(b.made, 0);
+    resize(b.fed, 0);
+    resize(b.slot, 0);
+    b.count = 0;
+}
+
+/// True if some request is running or waiting.
+fn batch_busy(b: &Batch) -> bool {
+    for i in 0..b.count {
+        if b.slot[i] != -2 {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// True once request `id` has finished.
+fn batch_done(b: &Batch, id: i64) -> bool {
+    return b.slot[id] == -2;
+}
+
+/// The tokens request `id` has generated so far.
+fn batch_tokens(b: &Batch, id: i64) -> tensor<i64, [?]> {
+    return clone(b.out[id, 0..b.made[id]]);
+}
+
+/// Starts waiting requests in free slots (in arrival order).
+fn batch_admit(b: &mut Batch, c: &mut KvCache) {
+    var next: i64 = 0;
+    for s in 0..shape(b.owner, 0) {
+        if b.owner[s] < 0 {
+            while next < b.count && b.slot[next] != -1 {
+                next += 1;
+            }
+            if next < b.count {
+                b.owner[s] = next;
+                b.slot[next] = s;
+                kv_reset(c, s);
+            }
+        }
+    }
+}
+
+/// Runs one batched pass over the running requests (after admitting waiting ones) and
+/// returns its logits; `row[id]` marks the requests that now need a token.
+fn batch_forward(m: &Llm, c: &mut KvCache, b: &mut Batch) -> tensor<f32, [?, ?]> {
+    batch_admit(b, c);
+    let slots = shape(b.owner, 0);
+    // Rows: each running request's chunk, in slot order.
+    var n: i64 = 0;
+    for q in 0..slots {
+        let id = b.owner[q];
+        if id >= 0 {
+            let left = b.starts[id + 1] - b.starts[id] - b.fed[id];
+            n += max(min(left, b.chunk), 1);
+        }
+    }
+    if n == 0 {
+        return zeros(0, m.vocab);
+    }
+    var ids: tensor<i64, [?]> = zeros(n);
+    var rows: tensor<i64, [?]> = zeros(n);
+    var i: i64 = 0;
+    for q in 0..slots {
+        let id = b.owner[q];
+        if id >= 0 {
+            let left = b.starts[id + 1] - b.starts[id] - b.fed[id];
+            if left > 0 {
+                let t = min(left, b.chunk);
+                for j in 0..t {
+                    ids[i] = b.prompts[b.starts[id] + b.fed[id] + j];
+                    rows[i] = q;
+                    i += 1;
+                }
+                b.fed[id] += t;
+            } else {
+                ids[i] = b.out[id, b.made[id] - 1];
+                rows[i] = q;
+                i += 1;
+            }
+            b.row[id] = -1;
+            if b.fed[id] == b.starts[id + 1] - b.starts[id] {
+                b.row[id] = i - 1;
+            }
+        }
+    }
+    b.steps += 1;
+    b.rows += n;
+    return llm_step(m, c, ids, rows);
+}
+
+/// Appends token `tok` to request `id`; it finishes at its budget or at `stop`.
+fn batch_push(b: &mut Batch, id: i64, tok: i64) {
+    b.out[id, b.made[id]] = tok;
+    b.made[id] += 1;
+    b.row[id] = -1;
+    if b.made[id] >= b.budget[id] || tok == b.stop {
+        b.owner[b.slot[id]] = -1;
+        b.slot[id] = -2;
+    }
+}
+
+/// Ends request `id` now (e.g. its output is complete).
+fn batch_end(b: &mut Batch, id: i64) {
+    if b.slot[id] >= 0 {
+        b.owner[b.slot[id]] = -1;
+    }
+    b.slot[id] = -2;
+    b.row[id] = -1;
+}
+
+/// The sampler of request `id`.
+fn batch_sampler(b: &Batch, id: i64) -> Sampler {
+    return Sampler { temp: b.temp[id], top_k: b.top_k[id], top_p: b.top_p[id] };
+}
+
+/// One step: a batched pass, then a token for each request that needs one, drawn with
+/// its sampler; returns how many requests ran.
+fn batch_step(m: &Llm, c: &mut KvCache, b: &mut Batch, r: &mut Rng) -> i64 {
+    let lg = batch_forward(m, c, b);
+    for id in 0..b.count {
+        if b.row[id] >= 0 {
+            batch_push(b, id, pick(lg[b.row[id], ..], batch_sampler(b, id), r));
+        }
+    }
+    return shape(lg, 0);
+}
+
+/// Runs steps until every queued request has finished; returns the number of steps.
+fn batch_run(m: &Llm, c: &mut KvCache, b: &mut Batch, r: &mut Rng) -> i64 {
+    let before = b.steps;
+    while batch_step(m, c, b, r) > 0 {
+    }
+    return b.steps - before;
+}

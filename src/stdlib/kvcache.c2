@@ -1,0 +1,132 @@
+// std/kvcache.c2 — key/value caches for autoregressive decoding (std/llm.c2).
+//
+// A cache holds the attention keys and values of every layer for `slots` independent
+// sequences, so each new token attends to the past without recomputing it. Two ways to
+// make it smaller:
+//
+// - int8 entries: each key or value vector of one head is stored as int8 with an f32
+//   scale (absmax / 127), a quarter of the memory of f32.
+// - Attention sinks and a sliding window (StreamingLLM, Xiao et al., 2023): when a slot
+//   is full, its oldest entries are dropped except the first `sink` ones, which models
+//   attend to heavily. Generation then runs past the cache size in constant memory.
+//   Kept keys keep the rotary positions they were written with.
+
+import "std/quant.c2";
+
+/// Keys and values `[layers, slots, cap, kv_heads, head_dim]` per sequence slot.
+struct KvCache {
+    k: tensor<f32, [?, ?, ?, ?, ?]>,
+    v: tensor<f32, [?, ?, ?, ?, ?]>,
+    kq: tensor<i8, [?, ?, ?, ?, ?]>,
+    vq: tensor<i8, [?, ?, ?, ?, ?]>,
+    ks: tensor<f32, [?, ?, ?, ?]>,
+    vs: tensor<f32, [?, ?, ?, ?]>,
+    q8: bool,
+    cap: i64,
+    sink: i64,
+    len: tensor<i64, [?]>,
+    pos: tensor<i64, [?]>,
+    evicted: tensor<i64, [?]>,
+}
+
+/// An empty cache of `cap` entries per slot; `q8` stores entries as int8; when a slot
+/// is full the oldest entries after the first `sink` are dropped.
+fn kv_cache(layers: i64, slots: i64, cap: i64, kv_heads: i64, head_dim: i64, q8: bool, sink: i64) -> KvCache {
+    var n = cap;
+    var m: i64 = 1;
+    if q8 {
+        n = 1;
+        m = cap;
+    }
+    return KvCache {
+        k: zeros(layers, slots, n, kv_heads, head_dim),
+        v: zeros(layers, slots, n, kv_heads, head_dim),
+        kq: zeros(layers, slots, m, kv_heads, head_dim),
+        vq: zeros(layers, slots, m, kv_heads, head_dim),
+        ks: zeros(layers, slots, m, kv_heads),
+        vs: zeros(layers, slots, m, kv_heads),
+        q8: q8,
+        cap: cap,
+        sink: sink,
+        len: zeros(slots),
+        pos: zeros(slots),
+        evicted: zeros(slots),
+    };
+}
+
+/// Bytes the cache holds for its entries.
+fn kv_bytes(c: &KvCache) -> i64 {
+    if c.q8 {
+        return numel(c.kq) * 2 + numel(c.ks) * 8;
+    }
+    return numel(c.k) * 8;
+}
+
+/// Empties `slot` for a new sequence.
+fn kv_reset(c: &mut KvCache, slot: i64) {
+    c.len[slot] = 0;
+    c.pos[slot] = 0;
+    c.evicted[slot] = 0;
+}
+
+/// Keeps only the first `n` entries of `slot` (undoes rejected speculative tokens).
+fn kv_truncate(c: &mut KvCache, slot: i64, n: i64) {
+    if n < c.len[slot] {
+        c.pos[slot] -= c.len[slot] - n;
+        c.len[slot] = n;
+    }
+}
+
+/// Drops the oldest entries after the sinks of `slot` until `t` more fit.
+fn kv_make_room(c: &mut KvCache, slot: i64, t: i64) {
+    let len = c.len[slot];
+    let e = len + t - c.cap;
+    if e <= 0 {
+        return;
+    }
+    let s = c.sink;
+    if c.q8 {
+        c.kq[.., slot, s..len - e, .., ..] = clone(c.kq[.., slot, s + e..len, .., ..]);
+        c.vq[.., slot, s..len - e, .., ..] = clone(c.vq[.., slot, s + e..len, .., ..]);
+        c.ks[.., slot, s..len - e, ..] = clone(c.ks[.., slot, s + e..len, ..]);
+        c.vs[.., slot, s..len - e, ..] = clone(c.vs[.., slot, s + e..len, ..]);
+    } else {
+        c.k[.., slot, s..len - e, .., ..] = clone(c.k[.., slot, s + e..len, .., ..]);
+        c.v[.., slot, s..len - e, .., ..] = clone(c.v[.., slot, s + e..len, .., ..]);
+    }
+    c.len[slot] = len - e;
+    c.evicted[slot] += e;
+}
+
+/// Writes keys and values `[n, kv_heads, head_dim]` of layer `l` at entries `at..at + n`.
+fn kv_put(c: &mut KvCache, l: i64, slot: i64, at: i64, k: &tensor<f32, [?, ?, ?]>, v: &tensor<f32, [?, ?, ?]>) {
+    let n = shape(k, 0);
+    let h = shape(k, 1);
+    let d = shape(k, 2);
+    if c.q8 {
+        let qk = int8_rows(reshape(clone(k), n * h, d));
+        let qv = int8_rows(reshape(clone(v), n * h, d));
+        c.kq[l, slot, at..at + n, .., ..] = reshape(clone(qk.q), n, h, d);
+        c.vq[l, slot, at..at + n, .., ..] = reshape(clone(qv.q), n, h, d);
+        c.ks[l, slot, at..at + n, ..] = reshape(clone(qk.scale), n, h);
+        c.vs[l, slot, at..at + n, ..] = reshape(clone(qv.scale), n, h);
+    } else {
+        c.k[l, slot, at..at + n, .., ..] = k;
+        c.v[l, slot, at..at + n, .., ..] = v;
+    }
+}
+
+/// Entries `0..n` of layer `l`: the keys (`values` false) or values, `[n, kv_heads, head_dim]`.
+fn kv_get(c: &KvCache, l: i64, slot: i64, n: i64, values: bool) -> tensor<f32, [?, ?, ?]> {
+    if c.q8 {
+        let h = shape(c.kq, 3);
+        if values {
+            return (c.vq[l, slot, 0..n, .., ..] as f32) * reshape(clone(c.vs[l, slot, 0..n, ..]), n, h, 1);
+        }
+        return (c.kq[l, slot, 0..n, .., ..] as f32) * reshape(clone(c.ks[l, slot, 0..n, ..]), n, h, 1);
+    }
+    if values {
+        return clone(c.v[l, slot, 0..n, .., ..]);
+    }
+    return clone(c.k[l, slot, 0..n, .., ..]);
+}

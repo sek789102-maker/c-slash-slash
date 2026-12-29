@@ -1,0 +1,339 @@
+// std/openai.c2 — an OpenAI-compatible HTTP server for a model of std/llm.c2.
+//
+// Endpoints: `GET /v1/models`, `POST /v1/completions`, `POST /v1/chat/completions`
+// (with `"stream": true` as server-sent events, and `"response_format": {"type":
+// "json_object"}` for JSON-constrained output), `GET /health`. Requests from all
+// connections share one continuous batch (std/batch.c2): every step decodes one token
+// for each running request. Requests take `prompt` or `messages`, `max_tokens`,
+// `temperature`, `top_p` and `top_k`. Chat messages are joined as `role: content` lines
+// followed by `assistant:` (models with their own chat template need it applied by
+// the client).
+
+import "std/batch.c2";
+import "std/bpe_gguf.c2";
+import "std/constrain.c2";
+import "std/http.c2";
+
+/// Per-request state of the server; `mode` 0 completion, 1 chat; `serial` numbers the
+/// responses over the server's lifetime (`next` is the next one).
+struct Clients {
+    next: i64,
+    serial: tensor<i64, [?]>,
+    conn: tensor<i64, [?]>,
+    mode: tensor<i64, [?]>,
+    stream: tensor<u8, [?]>,
+    json: tensor<u8, [?]>,
+    sent: tensor<i64, [?]>,
+    prompt: tensor<i64, [?]>,
+    js: tensor<i64, [?, ?]>,
+}
+
+/// The length of `t[0..n]` without a trailing incomplete UTF-8 character.
+fn utf8_complete(t: &tensor<u8, [?]>, n: i64) -> i64 {
+    var i = n - 1;
+    var k: i64 = 0;
+    while i >= 0 && k < 3 && t[i] >= 128 && t[i] < 192 {
+        i -= 1;
+        k += 1;
+    }
+    if i < 0 || t[i] < 192 {
+        return n;
+    }
+    var need: i64 = 1;
+    if t[i] >= 240 {
+        need = 3;
+    } else if t[i] >= 224 {
+        need = 2;
+    }
+    if k < need {
+        return i;
+    }
+    return n;
+}
+
+/// The prompt tokens of a request body: `prompt`, or `messages` as `role: content` lines.
+fn openai_prompt(tok: &Bpe, body: &tensor<u8, [?]>, chat: bool) -> tensor<i64, [?]> {
+    var text = buf_new();
+    if chat {
+        let ms = json_get(body, 0, "messages");
+        for k in 0..max(json_len(body, ms), 0) {
+            let item = json_item(body, ms, k);
+            buf_add(text, json_str(body, json_get(body, item, "role")));
+            buf_str(text, ": ");
+            buf_add(text, json_str(body, json_get(body, item, "content")));
+            buf_byte(text, 10);
+        }
+        buf_str(text, "assistant:");
+    } else {
+        var p = json_get(body, 0, "prompt");
+        if p >= 0 && body[p] == 91 {
+            p = json_item(body, p, 0);
+        }
+        buf_add(text, json_str(body, p));
+    }
+    if text.len == 0 {
+        buf_byte(text, 10);
+    }
+    return bpe_encode(tok, buf_bytes(text));
+}
+
+/// The id, object and model fields every response starts with.
+fn openai_head(b: &mut Buf, id: i64, chat: bool, chunk: bool, name: &tensor<u8, [?]>) {
+    buf_str(b, "{\"id\":\"");
+    if chat {
+        buf_str(b, "chatcmpl-");
+    } else {
+        buf_str(b, "cmpl-");
+    }
+    buf_int(b, id);
+    buf_str(b, "\",\"object\":\"");
+    if chat && chunk {
+        buf_str(b, "chat.completion.chunk");
+    } else if chat {
+        buf_str(b, "chat.completion");
+    } else {
+        buf_str(b, "text_completion");
+    }
+    buf_str(b, "\",\"created\":0,\"model\":");
+    buf_json(b, name);
+    buf_str(b, ",\"choices\":[{\"index\":0,");
+}
+
+/// One choice's text: `"text":...` or `"message"`/`"delta":{...}`.
+fn openai_text(b: &mut Buf, chat: bool, chunk: bool, first: bool, text: &tensor<u8, [?]>) {
+    if !chat {
+        buf_str(b, "\"text\":");
+    } else if chunk {
+        buf_str(b, "\"delta\":{");
+        if first {
+            buf_str(b, "\"role\":\"assistant\",");
+        }
+        buf_str(b, "\"content\":");
+    } else {
+        buf_str(b, "\"message\":{\"role\":\"assistant\",\"content\":");
+    }
+    buf_json(b, text);
+    if chat {
+        buf_byte(b, 125);
+    }
+}
+
+/// `"finish_reason"` and the closing brackets (and usage for a complete response).
+fn openai_tail(b: &mut Buf, reason: i64, prompt: i64, made: i64, usage: bool) {
+    buf_str(b, ",\"finish_reason\":");
+    if reason == 0 {
+        buf_str(b, "null");
+    } else if reason == 1 {
+        buf_str(b, "\"length\"");
+    } else {
+        buf_str(b, "\"stop\"");
+    }
+    buf_str(b, "}]");
+    if usage {
+        buf_str(b, ",\"usage\":{\"prompt_tokens\":");
+        buf_int(b, prompt);
+        buf_str(b, ",\"completion_tokens\":");
+        buf_int(b, made);
+        buf_str(b, ",\"total_tokens\":");
+        buf_int(b, prompt + made);
+        buf_byte(b, 125);
+    }
+    buf_byte(b, 125);
+}
+
+/// Sends a JSON error.
+fn openai_error(conn: i64, status: i64, message: str) {
+    var b = buf_new();
+    buf_str(b, "{\"error\":{\"message\":\"");
+    buf_str(b, message);
+    buf_str(b, "\",\"type\":\"invalid_request_error\"}}");
+    http_respond(conn, status, "application/json", buf_bytes(b));
+}
+
+/// Answers `GET` requests and queues completions; returns 1 if it answered at once.
+fn openai_accept(tok: &Bpe, conn: i64, name: &tensor<u8, [?]>, b: &mut Batch, cl: &mut Clients) -> i64 {
+    let rq = http_read(conn, 5000, 1048576);
+    if !rq.ok {
+        tcp_close(conn);
+        return 0;
+    }
+    let chat = bytes_is(rq.path, "/v1/chat/completions");
+    if bytes_is(rq.path, "/v1/models") || bytes_is(rq.path, "/health") {
+        var o = buf_new();
+        if bytes_is(rq.path, "/health") {
+            buf_str(o, "{\"status\":\"ok\"}");
+        } else {
+            buf_str(o, "{\"object\":\"list\",\"data\":[{\"id\":");
+            buf_json(o, name);
+            buf_str(o, ",\"object\":\"model\",\"created\":0,\"owned_by\":\"c2\"}]}");
+        }
+        http_respond(conn, 200, "application/json", buf_bytes(o));
+        return 1;
+    }
+    if !chat && !bytes_is(rq.path, "/v1/completions") {
+        openai_error(conn, 404, "unknown endpoint");
+        return 1;
+    }
+    if !bytes_is(rq.method, "POST") || !json_valid(rq.body) {
+        openai_error(conn, 400, "expected a POST with a JSON body");
+        return 1;
+    }
+    let body = clone(rq.body);
+    let prompt = openai_prompt(tok, body, chat);
+    var max_new = json_int(body, json_get(body, 0, "max_tokens"), 16);
+    max_new = json_int(body, json_get(body, 0, "max_completion_tokens"), max_new);
+    var s = Sampler { temp: 1.0, top_k: 0, top_p: 1.0 };
+    let t = json_num(body, json_get(body, 0, "temperature"));
+    if t == t {
+        s.temp = t as f32;
+    }
+    let p = json_num(body, json_get(body, 0, "top_p"));
+    if p == p {
+        s.top_p = p as f32;
+    }
+    s.top_k = json_int(body, json_get(body, 0, "top_k"), 0);
+    let rf = json_get(body, 0, "response_format");
+    let json = rf >= 0 && bytes_is(json_str(body, json_get(body, rf, "type")), "json_object");
+    let id = batch_add(b, prompt, max(min(max_new, shape(b.out, 1)), 1), s);
+    let n = id + 1;
+    resize(cl.serial, n);
+    resize(cl.conn, n);
+    resize(cl.mode, n);
+    resize(cl.stream, n);
+    resize(cl.json, n);
+    resize(cl.sent, n);
+    resize(cl.prompt, n);
+    resize(cl.js, n, shape(cl.js, 1));
+    cl.serial[id] = cl.next;
+    cl.next += 1;
+    cl.conn[id] = conn;
+    cl.mode[id] = chat as i64;
+    cl.stream[id] = json_bool(body, json_get(body, 0, "stream"), false) as u8;
+    cl.json[id] = json as u8;
+    cl.sent[id] = 0;
+    cl.prompt[id] = shape(prompt, 0);
+    cl.js[id, ..] = json_pack(json_state(true, shape(cl.js, 1) - 9));
+    if cl.stream[id] != 0 {
+        http_sse_start(conn);
+    }
+    return 0;
+}
+
+/// Sends what request `id` has produced since the last call; returns 1 when it is
+/// finished and answered.
+fn openai_flush(tok: &Bpe, id: i64, name: &tensor<u8, [?]>, b: &Batch, cl: &mut Clients) -> i64 {
+    let text = bpe_decode(tok, batch_tokens(b, id));
+    let done = batch_done(b, id);
+    var reason: i64 = 0;
+    if done {
+        reason = 2;
+        if b.made[id] >= b.budget[id] && !(cl.json[id] != 0 && cl.js[id, 1] == 7) {
+            reason = 1;
+        }
+    }
+    let chat = cl.mode[id] == 1;
+    if cl.stream[id] != 0 {
+        var end = shape(text, 0);
+        if !done {
+            end = utf8_complete(text, end);
+        }
+        if end > cl.sent[id] || done {
+            var o = buf_new();
+            openai_head(o, cl.serial[id], chat, true, name);
+            openai_text(o, chat, true, cl.sent[id] == 0, bytes_slice(text, cl.sent[id], end));
+            openai_tail(o, reason, cl.prompt[id], b.made[id], false);
+            http_sse_event(cl.conn[id], buf_bytes(o));
+            cl.sent[id] = end;
+        }
+        if done {
+            http_sse_end(cl.conn[id]);
+        }
+    } else if done {
+        var o = buf_new();
+        openai_head(o, cl.serial[id], chat, false, name);
+        openai_text(o, chat, false, true, text);
+        openai_tail(o, reason, cl.prompt[id], b.made[id], true);
+        http_respond(cl.conn[id], 200, "application/json", buf_bytes(o));
+    }
+    if done {
+        return 1;
+    }
+    return 0;
+}
+
+/// Forgets every request.
+fn openai_clear(cl: &mut Clients) {
+    resize(cl.serial, 0);
+    resize(cl.conn, 0);
+    resize(cl.mode, 0);
+    resize(cl.stream, 0);
+    resize(cl.json, 0);
+    resize(cl.sent, 0);
+    resize(cl.prompt, 0);
+    resize(cl.js, 0, shape(cl.js, 1));
+}
+
+/// Serves `m` and `tok` as model `name` on `host`:`port` (0: any free port), with
+/// `slots` sequences in the batch and `cap` cache entries each, until `limit` requests
+/// have been answered (-1: forever). Prints the address first; returns the count.
+fn openai_serve(m: &Llm, tok: &Bpe, host: str, port: i64, name: str, slots: i64, cap: i64, limit: i64) -> i64 {
+    let srv = tcp_listen(host, port);
+    if srv < 0 {
+        print("openai: cannot listen on port", port);
+        return 0;
+    }
+    print("openai: listening on port", tcp_port(srv));
+    flush();
+    let nm = bytes(name);
+    var c = llm_cache(m, slots, cap, false, 4);
+    var b = batch_new(slots, 32, max(cap / 2, 1), -1);
+    var cl = Clients { next: 0, serial: zeros(0), conn: zeros(0), mode: zeros(0), stream: zeros(0), json: zeros(0), sent: zeros(0), prompt: zeros(0), js: zeros(0, 41) };
+    var r = rng_new(1);
+    var served: i64 = 0;
+    while limit < 0 || served < limit || batch_busy(b) {
+        var wait: i64 = 0;
+        if !batch_busy(b) {
+            wait = 100;
+        }
+        let conn = tcp_accept(srv, wait);
+        if conn >= 0 {
+            served += openai_accept(tok, conn, nm, b, cl);
+        }
+        if batch_busy(b) {
+            let lg = batch_forward(m, c, b);
+            for id in 0..b.count {
+                if b.row[id] >= 0 {
+                    let left = b.budget[id] - b.made[id] - 1;
+                    var t: i64 = 0;
+                    if cl.json[id] != 0 {
+                        var st = json_unpack(cl.js[id, ..]);
+                        t = pick(json_mask(st, tok, lg[b.row[id], ..], left), batch_sampler(b, id), r);
+                        json_feed_token(st, tok, t);
+                        cl.js[id, ..] = json_pack(st);
+                        batch_push(b, id, t);
+                        if st.mode == 7 {
+                            batch_end(b, id);
+                        }
+                    } else {
+                        batch_push(b, id, pick(lg[b.row[id], ..], batch_sampler(b, id), r));
+                    }
+                }
+            }
+            for id in 0..b.count {
+                if cl.conn[id] >= 0 {
+                    let fin = openai_flush(tok, id, nm, b, cl);
+                    served += fin;
+                    if fin == 1 {
+                        cl.conn[id] = -1;
+                    }
+                }
+            }
+            if !batch_busy(b) {
+                batch_clear(b);
+                openai_clear(cl);
+            }
+        }
+    }
+    tcp_close(srv);
+    return served;
+}

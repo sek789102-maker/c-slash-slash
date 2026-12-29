@@ -1,0 +1,42 @@
+// An OpenAI-compatible LLM server in C// (std/openai.c2): serves a Llama-architecture
+// GGUF file (its weights and its GPT-2-style tokenizer) to any OpenAI client, with
+// streaming, JSON mode and continuous batching across connections.
+//
+//   c2c run examples/tiny_llm.c2                      # makes /tmp/c2-tiny-llm.gguf
+//   c2c run examples/llm_server.c2 -- /tmp/c2-tiny-llm.gguf 8080
+//   curl localhost:8080/v1/completions -d '{"prompt": "the dog", "max_tokens": 6, "temperature": 0}'
+//
+// Arguments: model (default "demo": a small random model, to try the API anywhere),
+// port (default 8080; 0 picks a free one), and how many requests to answer before
+// stopping (default: never; the tests use it).
+
+import "std/openai.c2";
+
+var path = "demo";
+if arg_count() > 0 {
+    path = arg(0);
+}
+var port: i64 = 8080;
+if arg_count() > 1 {
+    port = ascii_int(bytes(arg(1)));
+}
+var limit: i64 = -1;
+if arg_count() > 2 {
+    limit = ascii_int(bytes(arg(2)));
+}
+if bytes_is(bytes(path), "demo") {
+    let tok = bpe_train(bytes("{\"answer\": 42, \"ok\": true}\nThe quick brown fox jumps over the lazy dog.\n"), 300);
+    var r = rng_new(7);
+    let m = llm_random(r, bpe_vocab(tok), 32, 2, 4, 2, 64);
+    openai_serve(m, tok, "127.0.0.1", port, "c2-demo", 4, 256, limit);
+} else {
+    let g = gguf_open(path);
+    let m = llm_from_gguf(g);
+    let tok = bpe_from_gguf(g);
+    if m.vocab == 0 || bpe_vocab(tok) != m.vocab {
+        print("cannot load a llama-architecture model with a gpt2 tokenizer from", path);
+    } else {
+        print("model:", m.layers, "layers,", llm_params(m), "weights,", m.vocab, "tokens");
+        openai_serve(m, tok, "127.0.0.1", port, path, 4, min(m.ctx, 2048), limit);
+    }
+}

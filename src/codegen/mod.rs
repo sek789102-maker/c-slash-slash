@@ -12,6 +12,7 @@ mod kernels;
 mod loops;
 mod model;
 mod stmt;
+mod sys;
 mod tensor;
 #[cfg(test)]
 mod tests;

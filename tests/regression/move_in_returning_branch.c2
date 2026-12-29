@@ -1,0 +1,28 @@
+// A value moved by a branch that always returns is still usable after the `if`
+// (the move checker used to merge that branch's moves into the code after it).
+// expect: 0 3 3
+// expect: 2 2 4
+fn grow(n: i64) -> tensor<f32, [?]> {
+    var out: tensor<f32, [?]> = zeros(0);
+    if n <= 0 {
+        return out;
+    }
+    resize(out, n);
+    return out;
+}
+fn pick(n: i64) -> tensor<f32, [?]> {
+    var a: tensor<f32, [?]> = zeros(2);
+    if n == 0 {
+        return a;
+    } else if n == 1 {
+        if n > 0 {
+            return a;
+        }
+        return zeros(1);
+    } else {
+        resize(a, 4);
+    }
+    return a;
+}
+print(shape(grow(0), 0), shape(grow(3), 0), numel(grow(3)));
+print(shape(pick(0), 0), shape(pick(1), 0), shape(pick(2), 0));

@@ -1,0 +1,113 @@
+// std/quant.c2 — int8 and 1.58-bit (ternary) weights.
+//
+// Inference: `int8_weight` stores a `[in, out]` weight as int8 with one scale per output
+// column; `int8_matmul` quantizes the activations per row to int8 too and multiplies on
+// the integer GEMM (i32 accumulation), as in LLM.int8 / SmoothQuant W8A8. `ternary`
+// stores BitNet b1.58 weights in {-1, 0, +1} times one scale (absmean); its products also
+// run on the int8 GEMM, and `ternary_qmatrix` packs them as ggml TQ1_0 (1.69 bits per
+// weight) for GGUF files.
+//
+// Training: `bitlinear(x, w)` is a differentiable linear layer whose forward pass uses
+// the ternary weights and int8 activations, with straight-through gradients (Ma et al.,
+// 2024), so a model trained with it loses nothing when converted to `ternary`.
+
+import "std/ggml.c2";
+
+/// Per-row int8 activations: `x ~ q * scale[row]`.
+struct Int8Rows {
+    q: tensor<i8, [?, ?]>,
+    scale: tensor<f32, [?]>,
+}
+
+/// An int8 weight `[in, out]`: `w ~ q * scale[column]`.
+struct Int8Weight {
+    q: tensor<i8, [?, ?]>,
+    scale: tensor<f32, [?]>,
+}
+
+/// A ternary weight `[in, out]`: `w ~ q * scale` with `q` in {-1, 0, 1}.
+struct Ternary {
+    q: tensor<i8, [?, ?]>,
+    scale: f32,
+}
+
+/// The largest `|x|` of every row.
+fn row_absmax(x: &tensor<f32, [?, ?]>) -> tensor<f32, [?]> {
+    var m: tensor<f32, [?]> = zeros(shape(x, 0));
+    for i in 0..shape(x, 0) {
+        for j in 0..shape(x, 1) {
+            m[i] = max(m[i], abs(x[i, j]));
+        }
+    }
+    return m;
+}
+
+/// `x` clamped to [-1, 1] (differentiable; gradient 1 inside, 0 outside).
+fn clamp1(x: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    return relu(x + 1.0) - relu(x - 1.0) - 1.0;
+}
+
+/// Rows quantized symmetrically to int8 (absmax per row).
+fn int8_rows(x: &tensor<f32, [?, ?]>) -> Int8Rows {
+    let s = row_absmax(x) / 127.0 + 0.00000001;
+    let q = round(x / reshape(clone(s), shape(x, 0), 1)) as i8;
+    return Int8Rows { q: q, scale: s };
+}
+
+/// A weight quantized to int8 per output column.
+fn int8_weight(w: &tensor<f32, [?, ?]>) -> Int8Weight {
+    let r = int8_rows(transpose(w));
+    return Int8Weight { q: transpose(r.q), scale: clone(r.scale) };
+}
+
+/// `x @ w` on the int8 GEMM: activations quantized per row, i32 accumulation.
+fn int8_matmul(x: &tensor<f32, [?, ?]>, w: &Int8Weight) -> tensor<f32, [?, ?]> {
+    let a = int8_rows(x);
+    return ((a.q @ w.q) as f32) * reshape(clone(a.scale), shape(x, 0), 1) * w.scale;
+}
+
+/// The int8 weight decoded.
+fn int8_dequant(w: &Int8Weight) -> tensor<f32, [?, ?]> {
+    return (w.q as f32) * w.scale;
+}
+
+/// The absmean scale of BitNet b1.58, the mean of `|w|`, rounded to f16 (so TQ1_0 files,
+/// which store an f16 scale per block, hold it exactly) and at least 1e-4.
+fn absmean(w: &tensor<f32, [?, ?]>) -> f32 {
+    let m = max(sum(relu(w) + relu(-w)) / numel(w) as f32, 0.0001);
+    return (m as f16) as f32;
+}
+
+/// A weight rounded to {-1, 0, 1} times its absmean.
+fn ternary(w: &tensor<f32, [?, ?]>) -> Ternary {
+    let g = absmean(w);
+    return Ternary { q: round(clamp1(w / g)) as i8, scale: g };
+}
+
+/// `x @ w` for a ternary weight: int8 activations times {-1, 0, 1} on the int8 GEMM.
+fn ternary_matmul(x: &tensor<f32, [?, ?]>, t: &Ternary) -> tensor<f32, [?, ?]> {
+    let a = int8_rows(x);
+    return ((a.q @ t.q) as f32) * reshape(a.scale * t.scale, shape(x, 0), 1);
+}
+
+/// The ternary weight decoded.
+fn ternary_dequant(t: &Ternary) -> tensor<f32, [?, ?]> {
+    return (t.q as f32) * t.scale;
+}
+
+/// The ternary weight as a ggml TQ1_0 matrix in `[out, in]` layout (`in` a multiple of
+/// 256), exact: every block's scale is the absmean.
+fn ternary_qmatrix(t: &Ternary) -> QMatrix {
+    return qmatrix(transpose(ternary_dequant(t)), GGML_TQ1_0);
+}
+
+/// A linear layer trained for 1.58-bit inference: the forward pass multiplies int8
+/// activations by ternary weights (both fake-quantized in f32); gradients pass straight
+/// through the rounding to the latent full-precision `w` and `x`.
+fn bitlinear(x: &tensor<f32, [?, ?]>, w: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]> {
+    let g = absmean(detach(w));
+    let wq = round(clamp1(detach(w) / g)) * g;
+    let s = reshape(row_absmax(detach(x)) / 127.0 + 0.00000001, shape(x, 0), 1);
+    let xq = round(detach(x) / s) * s;
+    return (x + detach(xq - x)) @ (w + detach(wq - w));
+}

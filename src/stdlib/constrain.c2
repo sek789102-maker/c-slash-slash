@@ -1,0 +1,376 @@
+// std/constrain.c2 — JSON-constrained decoding.
+//
+// A pushdown automaton reads the output byte by byte and knows whether it is still the
+// start of some valid JSON text (RFC 8259, strings checked as UTF-8), and how many
+// more bytes the shortest completion needs. At every step, tokens whose bytes would
+// leave that language, or leave too little of the token budget to close every open
+// string, number and container, are masked out before sampling. The output therefore
+// always parses, whatever the model and the sampler, and stops when the value is
+// complete.
+
+import "std/bpe.c2";
+import "std/json_scan.c2";
+import "std/sample.c2";
+
+/// Modes: 0 value expected, 1 after a value, 2 key expected, 3 colon expected, 4 in a
+/// string, 5 in a number (`sub` 0..7), 6 in a literal (`sub` bytes left), 7 complete,
+/// 8 rejected. `stack` holds the open brackets (`{` or `[`); `fresh`: the innermost one
+/// was just opened (so it may close at once).
+struct JsonState {
+    stack: tensor<u8, [?]>,
+    depth: i64,
+    mode: i64,
+    sub: i64,
+    key: bool,
+    fresh: bool,
+    object: bool,
+    utf8: i64,
+    lit: i64,
+}
+
+/// The start state; `object` true accepts only a JSON object at the top level.
+fn json_state(object: bool, max_depth: i64) -> JsonState {
+    return JsonState { stack: zeros(max_depth + 1), depth: 0, mode: 0, sub: 0, key: false, fresh: false, object: object, utf8: 0, lit: 0 };
+}
+
+/// A copy of `st`.
+fn json_copy(st: &JsonState) -> JsonState {
+    return JsonState { stack: clone(st.stack), depth: st.depth, mode: st.mode, sub: st.sub, key: st.key, fresh: st.fresh, object: st.object, utf8: st.utf8, lit: st.lit };
+}
+
+/// After a complete value: back in the enclosing container, or done.
+fn json_value_end(st: &mut JsonState) {
+    st.fresh = false;
+    if st.depth == 0 {
+        st.mode = 7;
+    } else {
+        st.mode = 1;
+    }
+}
+
+/// Byte `c` where a value may start (mode 0).
+fn json_value_start(st: &mut JsonState, c: u8) {
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+        return;
+    }
+    if st.object && c != 123 {
+        st.mode = 8;
+        return;
+    }
+    st.object = false;
+    let close = c == 93 && st.fresh;
+    st.fresh = false;
+    st.sub = 0;
+    if close {
+        st.depth -= 1;
+        json_value_end(st);
+    } else if c == 123 || c == 91 {
+        if st.depth + 1 >= shape(st.stack, 0) {
+            st.mode = 8;
+            return;
+        }
+        st.stack[st.depth] = c;
+        st.depth += 1;
+        st.fresh = true;
+        st.mode = 0;
+        if c == 123 {
+            st.mode = 2;
+        }
+    } else if c == 34 {
+        st.mode = 4;
+        st.key = false;
+        st.sub = 0;
+    } else if c == 45 || (c >= 48 && c <= 57) {
+        st.mode = 5;
+        st.sub = 0;
+        if c == 48 {
+            st.sub = 1;
+        } else if c != 45 {
+            st.sub = 2;
+        }
+    } else if c == 116 || c == 102 || c == 110 {
+        // true / false / null: remember which and how many bytes remain.
+        st.mode = 6;
+        st.lit = c as i64;
+        st.sub = 3;
+        if c == 102 {
+            st.sub = 4;
+        }
+    } else {
+        st.mode = 8;
+    }
+}
+
+/// The byte of literal `lit` (`t`, `f` or `n`) that `left` remaining bytes expect.
+fn json_lit_byte(lit: i64, left: i64) -> u8 {
+    if lit == 102 {
+        return bytes("alse")[4 - left];
+    }
+    if lit == 110 {
+        return bytes("ull")[3 - left];
+    }
+    return bytes("rue")[3 - left];
+}
+
+/// Feeds byte `c`; returns false (mode 8) if no valid JSON text continues this way.
+fn json_feed(st: &mut JsonState, c: u8) -> bool {
+    let ws = c == 32 || c == 9 || c == 10 || c == 13;
+    let m = st.mode;
+    if m == 0 {
+        json_value_start(st, c);
+    } else if m == 1 || m == 7 {
+        if ws {
+            return true;
+        }
+        if m == 7 {
+            st.mode = 8;
+        } else if c == 44 {
+            st.mode = 0;
+            if st.stack[st.depth - 1] == 123 {
+                st.mode = 2;
+            }
+        } else if (c == 125 && st.stack[st.depth - 1] == 123) || (c == 93 && st.stack[st.depth - 1] == 91) {
+            st.depth -= 1;
+            json_value_end(st);
+        } else {
+            st.mode = 8;
+        }
+    } else if m == 2 {
+        if c == 34 {
+            st.mode = 4;
+            st.key = true;
+            st.sub = 0;
+            st.fresh = false;
+        } else if c == 125 && st.fresh {
+            st.depth -= 1;
+            json_value_end(st);
+        } else if !ws {
+            st.mode = 8;
+        }
+    } else if m == 3 {
+        if c == 58 {
+            st.mode = 0;
+        } else if !ws {
+            st.mode = 8;
+        }
+    } else if m == 4 {
+        json_string_byte(st, c);
+    } else if m == 5 {
+        json_number_byte(st, c);
+    } else if m == 6 {
+        if c == json_lit_byte(st.lit, st.sub) {
+            st.sub -= 1;
+            if st.sub == 0 {
+                json_value_end(st);
+            }
+        } else {
+            st.mode = 8;
+        }
+    }
+    return st.mode != 8;
+}
+
+/// A byte inside a string: `sub` 0 plain, 1 after `\`, 2..5 hex digits of `\u` left + 1.
+fn json_string_byte(st: &mut JsonState, c: u8) {
+    if st.utf8 > 0 {
+        // `lit` holds the allowed range of this continuation byte: lo * 256 + hi.
+        if c as i64 >= st.lit / 256 && c as i64 <= st.lit % 256 {
+            st.utf8 -= 1;
+            st.lit = 128 * 256 + 191;
+        } else {
+            st.mode = 8;
+        }
+    } else if st.sub == 1 {
+        st.sub = 0;
+        if c == 117 {
+            st.sub = 5;
+        } else if c != 34 && c != 92 && c != 47 && c != 98 && c != 102 && c != 110 && c != 114 && c != 116 {
+            st.mode = 8;
+        }
+    } else if st.sub >= 2 {
+        if json_hex(c) < 0 {
+            st.mode = 8;
+        }
+        st.sub -= 1;
+        if st.sub == 1 {
+            st.sub = 0;
+        }
+    } else if c == 34 {
+        if st.key {
+            st.mode = 3;
+        } else {
+            json_value_end(st);
+        }
+    } else if c == 92 {
+        st.sub = 1;
+    } else if c < 32 || (c >= 128 && c < 194) || c > 244 {
+        st.mode = 8;
+    } else if c >= 128 {
+        // RFC 3629: no overlong forms, surrogates or code points past U+10FFFF.
+        st.lit = 128 * 256 + 191;
+        st.utf8 = 1;
+        if c >= 240 {
+            st.utf8 = 3;
+        } else if c >= 224 {
+            st.utf8 = 2;
+        }
+        if c == 224 {
+            st.lit = 160 * 256 + 191;
+        } else if c == 237 {
+            st.lit = 128 * 256 + 159;
+        } else if c == 240 {
+            st.lit = 144 * 256 + 191;
+        } else if c == 244 {
+            st.lit = 128 * 256 + 143;
+        }
+    }
+}
+
+/// A byte of a number. `sub`: 0 after `-`, 1 after a leading 0, 2 in the integer, 3
+/// after `.`, 4 in the fraction, 5 after `e`, 6 after its sign, 7 in the exponent.
+fn json_number_byte(st: &mut JsonState, c: u8) {
+    let digit = c >= 48 && c <= 57;
+    let s = st.sub;
+    if digit && s != 1 {
+        if s == 0 {
+            st.sub = 2;
+            if c == 48 {
+                st.sub = 1;
+            }
+        } else if s == 3 {
+            st.sub = 4;
+        } else if s == 5 || s == 6 {
+            st.sub = 7;
+        }
+    } else if c == 46 && (s == 1 || s == 2) {
+        st.sub = 3;
+    } else if (c == 101 || c == 69) && (s == 1 || s == 2 || s == 4) {
+        st.sub = 5;
+    } else if (c == 43 || c == 45) && s == 5 {
+        st.sub = 6;
+    } else if s == 1 || s == 2 || s == 4 || s == 7 {
+        // The number ended; the byte belongs to what follows.
+        json_value_end(st);
+        json_feed(st, c);
+    } else {
+        st.mode = 8;
+    }
+}
+
+/// The fewest bytes that complete the text from `st` (0 when complete).
+fn json_min_close(st: &JsonState) -> i64 {
+    var n = st.depth;
+    let m = st.mode;
+    if m == 0 {
+        if st.object {
+            n += 2;
+        } else if !st.fresh {
+            n += 1;
+        }
+    } else if m == 2 && !st.fresh {
+        n += 4;
+    } else if m == 3 {
+        n += 2;
+    } else if m == 4 {
+        n += 1 + st.utf8;
+        if st.sub == 1 {
+            n += 1;
+        } else if st.sub >= 2 {
+            n += st.sub - 1;
+        }
+        if st.key {
+            n += 2;
+        }
+    } else if m == 5 {
+        if st.sub == 0 || st.sub == 3 || st.sub == 5 || st.sub == 6 {
+            n += 1;
+        }
+    } else if m == 6 {
+        n += st.sub;
+    }
+    return n;
+}
+
+/// `st` as numbers (for keeping one state per request in a tensor row).
+fn json_pack(st: &JsonState) -> tensor<i64, [?]> {
+    let d = shape(st.stack, 0);
+    var p: tensor<i64, [?]> = zeros(8 + d);
+    p[0] = st.depth;
+    p[1] = st.mode;
+    p[2] = st.sub;
+    p[3] = st.key as i64;
+    p[4] = st.fresh as i64;
+    p[5] = st.object as i64;
+    p[6] = st.utf8;
+    p[7] = st.lit;
+    for i in 0..d {
+        p[8 + i] = st.stack[i] as i64;
+    }
+    return p;
+}
+
+/// The state `json_pack` gave `p`.
+fn json_unpack(p: &tensor<i64, [?]>) -> JsonState {
+    let d = shape(p, 0) - 8;
+    var stack: tensor<u8, [?]> = zeros(d);
+    for i in 0..d {
+        stack[i] = p[8 + i] as u8;
+    }
+    return JsonState { stack: stack, depth: p[0], mode: p[1], sub: p[2], key: p[3] != 0, fresh: p[4] != 0, object: p[5] != 0, utf8: p[6], lit: p[7] };
+}
+
+/// Logits `x` with every token that `json_token_ok` rejects set to -1e30.
+fn json_mask(st: &JsonState, tok: &Bpe, x: &tensor<f32, [?]>, left: i64) -> tensor<f32, [?]> {
+    var masked = clone(x);
+    for v in 0..shape(x, 0) {
+        if !json_token_ok(st, tok, v, left) {
+            masked[v] = -1000000000000000000000000000000.0;
+        }
+    }
+    return masked;
+}
+
+/// Feeds the bytes of token `id`.
+fn json_feed_token(st: &mut JsonState, tok: &Bpe, id: i64) {
+    let b = bpe_token(tok, id);
+    for i in 0..shape(b, 0) {
+        json_feed(st, b[i]);
+    }
+}
+
+/// True if `st` after the bytes of token `id` is still valid and can be completed in
+/// `left` more tokens.
+fn json_token_ok(st: &JsonState, tok: &Bpe, id: i64, left: i64) -> bool {
+    var t = json_copy(st);
+    let b = bpe_token(tok, id);
+    for i in 0..shape(b, 0) {
+        if !json_feed(t, b[i]) {
+            return false;
+        }
+    }
+    return json_min_close(t) <= left;
+}
+
+/// Up to `max_tokens` tokens after `prompt` whose bytes form one JSON text (an object
+/// if `object`); the model's vocabulary is `tok`'s.
+fn generate_json(m: &Llm, c: &mut KvCache, tok: &Bpe, prompt: &tensor<i64, [?]>, max_tokens: i64, object: bool, s: &Sampler, r: &mut Rng) -> tensor<i64, [?]> {
+    var st = json_state(object, 32);
+    var out: tensor<i64, [?]> = zeros(max_tokens);
+    let first = llm_forward(m, c, prompt);
+    var row: tensor<f32, [?]> = zeros(m.vocab);
+    row = first[shape(first, 0) - 1, ..];
+    var n: i64 = 0;
+    while n < max_tokens && st.mode != 7 {
+        let id = pick(json_mask(st, tok, row, max_tokens - n - 1), s, r);
+        json_feed_token(st, tok, id);
+        out[n] = id;
+        n += 1;
+        if st.mode != 7 && n < max_tokens {
+            var one: tensor<i64, [?]> = zeros(1);
+            one[0] = id;
+            let lg = llm_forward(m, c, one);
+            row = lg[0, ..];
+        }
+    }
+    return clone(out[0..n]);
+}

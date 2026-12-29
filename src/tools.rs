@@ -163,7 +163,9 @@ pub fn cmd_check(args: &[String]) -> i32 {
 
 /// `c2c interp <file.c2>`: runs a program with the built-in interpreter (no C++
 /// compiler needed; slower than `c2c run`).
-pub fn cmd_interp(args: &[String]) -> i32 {
+pub fn cmd_interp(all: &[String]) -> i32 {
+    let split = all.iter().position(|a| a == "--").unwrap_or(all.len());
+    let (args, prog_args) = (&all[..split], all.get(split + 1..).unwrap_or(&[]));
     let file = match args.iter().find(|a| !a.starts_with('-')) {
         Some(f) => PathBuf::from(f),
         None => match current_root().and_then(|r| Manifest::load(&r)) {
@@ -179,7 +181,12 @@ pub fn cmd_interp(args: &[String]) -> i32 {
         Ok(p) => p,
         Err(e) => return report(&e),
     };
-    let opts = c2c::interp::Options { nan_check: args.iter().any(|a| a == "--nan-check"), ..Default::default() };
+    let opts = c2c::interp::Options {
+        nan_check: args.iter().any(|a| a == "--nan-check"),
+        args: prog_args.to_vec(),
+        stream: true,
+        ..Default::default()
+    };
     let outcome = c2c::interp::run_program(&program, &sources, &opts);
     use std::io::Write;
     let _ = std::io::stdout().write_all(outcome.stdout.as_bytes());

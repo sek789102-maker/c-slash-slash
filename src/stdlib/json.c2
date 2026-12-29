@@ -1,0 +1,320 @@
+// std/json.c2 — JSON (RFC 8259) over byte tensors.
+//
+// Reading works on offsets into the text: `json_get(s, at, "key")` is the offset of a
+// member's value, `json_item(s, at, k)` of an array element, and `json_str`, `json_num`,
+// `json_int`, `json_bool` decode the value there. Missing members give -1. Nothing is
+// copied until a value is decoded. `json_valid` checks a whole document; `buf_json`
+// writes a string with escapes.
+
+import "std/binary.c2";
+import "std/json_scan.c2";
+
+/// The offset of member `key`'s value in the object at or after `at`, or -1.
+fn json_get(s: &tensor<u8, [?]>, at: i64, key: str) -> i64 {
+    if at < 0 {
+        return -1;
+    }
+    let want = bytes(key);
+    let n = shape(s, 0);
+    var j = json_ws(s, at);
+    if j >= n || s[j] != 123 {
+        return -1;
+    }
+    j = json_ws(s, j + 1);
+    while j < n && s[j] == 34 {
+        let ke = json_str_end(s, j);
+        if ke < 0 {
+            return -1;
+        }
+        let v = json_ws(s, json_ws(s, ke) + 1);
+        if bytes_eq(s, j + 1, ke - 1, want) {
+            return v;
+        }
+        let e = json_end(s, v);
+        if e < 0 {
+            return -1;
+        }
+        j = json_ws(s, e);
+        if j >= n || s[j] != 44 {
+            return -1;
+        }
+        j = json_ws(s, j + 1);
+    }
+    return -1;
+}
+
+/// The number of elements of the array (or members of the object) at `at`; -1 if
+/// there is none there.
+fn json_len(s: &tensor<u8, [?]>, at: i64) -> i64 {
+    var k: i64 = 0;
+    while json_item(s, at, k) >= 0 {
+        k += 1;
+    }
+    if at < 0 || json_end(s, at) < 0 {
+        return -1;
+    }
+    return k;
+}
+
+/// The offset of element `k` of the array at `at` (for an object: of member `k`'s
+/// key), or -1.
+fn json_item(s: &tensor<u8, [?]>, at: i64, k: i64) -> i64 {
+    if at < 0 {
+        return -1;
+    }
+    let n = shape(s, 0);
+    var j = json_ws(s, at);
+    if j >= n || (s[j] != 91 && s[j] != 123) {
+        return -1;
+    }
+    let obj = s[j] == 123;
+    j = json_ws(s, j + 1);
+    var i: i64 = 0;
+    while j < n && s[j] != 93 && s[j] != 125 {
+        if i == k {
+            return j;
+        }
+        var e: i64 = 0;
+        if obj {
+            let ke = json_str_end(s, j);
+            if ke < 0 {
+                return -1;
+            }
+            e = json_end(s, json_ws(s, ke) + 1);
+        } else {
+            e = json_end(s, j);
+        }
+        if e < 0 {
+            return -1;
+        }
+        j = json_ws(s, e);
+        if j < n && s[j] == 44 {
+            j = json_ws(s, j + 1);
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+/// The offset of the value of the object member whose key is at `key_at`.
+fn json_member_value(s: &tensor<u8, [?]>, key_at: i64) -> i64 {
+    return json_ws(s, json_ws(s, json_str_end(s, key_at)) + 1);
+}
+
+/// Appends code point `cp` as UTF-8.
+fn buf_utf8(b: &mut Buf, cp: i64) {
+    if cp < 128 {
+        buf_byte(b, cp as u8);
+    } else if cp < 2048 {
+        buf_byte(b, (192 + cp / 64) as u8);
+        buf_byte(b, (128 + cp % 64) as u8);
+    } else if cp < 65536 {
+        buf_byte(b, (224 + cp / 4096) as u8);
+        buf_byte(b, (128 + cp / 64 % 64) as u8);
+        buf_byte(b, (128 + cp % 64) as u8);
+    } else {
+        buf_byte(b, (240 + cp / 262144) as u8);
+        buf_byte(b, (128 + cp / 4096 % 64) as u8);
+        buf_byte(b, (128 + cp / 64 % 64) as u8);
+        buf_byte(b, (128 + cp % 64) as u8);
+    }
+}
+
+/// The 4 hex digits at `at` as a number.
+fn json_u4(s: &tensor<u8, [?]>, at: i64) -> i64 {
+    return json_hex(s[at]) * 4096 + json_hex(s[at + 1]) * 256 + json_hex(s[at + 2]) * 16 + json_hex(s[at + 3]);
+}
+
+/// The decoded string at `at` (escapes and `\u` surrogate pairs become UTF-8); empty if
+/// there is no string there.
+fn json_str(s: &tensor<u8, [?]>, at: i64) -> tensor<u8, [?]> {
+    var b = buf_new();
+    if at < 0 || at >= shape(s, 0) || s[at] != 34 || json_str_end(s, at) < 0 {
+        return buf_bytes(b);
+    }
+    var j = at + 1;
+    while s[j] != 34 {
+        if s[j] == 92 {
+            let e = s[j + 1];
+            if e == 117 {
+                var cp = json_u4(s, j + 2);
+                j += 6;
+                if cp >= 55296 && cp < 56320 && j + 5 < shape(s, 0) && s[j] == 92 && s[j + 1] == 117 {
+                    let lo = json_u4(s, j + 2);
+                    if lo >= 56320 && lo < 57344 {
+                        cp = 65536 + (cp - 55296) * 1024 + (lo - 56320);
+                        j += 6;
+                    }
+                }
+                buf_utf8(b, cp);
+            } else {
+                var c = e;
+                if e == 98 { c = 8; }
+                if e == 102 { c = 12; }
+                if e == 110 { c = 10; }
+                if e == 114 { c = 13; }
+                if e == 116 { c = 9; }
+                buf_byte(b, c);
+                j += 2;
+            }
+        } else {
+            buf_byte(b, s[j]);
+            j += 1;
+        }
+    }
+    return buf_bytes(b);
+}
+
+/// The number at `at` (NaN if there is none).
+fn json_num(s: &tensor<u8, [?]>, at: i64) -> f64 {
+    if at < 0 || json_num_end(s, at) < 0 {
+        return 0.0 / 0.0;
+    }
+    let e = json_num_end(s, at);
+    var j = at;
+    var sign: f64 = 1.0;
+    if s[j] == 45 {
+        sign = -1.0;
+        j += 1;
+    }
+    var v: f64 = 0.0;
+    while j < e && s[j] >= 48 && s[j] <= 57 {
+        v = v * 10.0 + (s[j] - 48) as f64;
+        j += 1;
+    }
+    var scale: i64 = 0;
+    if j < e && s[j] == 46 {
+        j += 1;
+        while j < e && s[j] >= 48 && s[j] <= 57 {
+            v = v * 10.0 + (s[j] - 48) as f64;
+            scale -= 1;
+            j += 1;
+        }
+    }
+    if j < e {
+        j += 1;
+        var es: i64 = 1;
+        if s[j] == 45 || s[j] == 43 {
+            if s[j] == 45 {
+                es = -1;
+            }
+            j += 1;
+        }
+        var x: i64 = 0;
+        while j < e {
+            x = min(x * 10 + (s[j] - 48) as i64, 100000);
+            j += 1;
+        }
+        scale += es * x;
+    }
+    var p: f64 = 1.0;
+    let mag = max(scale, -scale);
+    for k in 0..min(mag, 400) {
+        p = p * 10.0;
+    }
+    if scale < 0 {
+        return sign * v / p;
+    }
+    return sign * v * p;
+}
+
+/// The number at `at` as an integer (truncated), or `fallback` if there is none.
+fn json_int(s: &tensor<u8, [?]>, at: i64, fallback: i64) -> i64 {
+    if at < 0 || json_num_end(s, at) < 0 {
+        return fallback;
+    }
+    return json_num(s, at) as i64;
+}
+
+/// The boolean at `at`, or `fallback`.
+fn json_bool(s: &tensor<u8, [?]>, at: i64, fallback: bool) -> bool {
+    if bytes_at(s, at, "true") {
+        return true;
+    }
+    if bytes_at(s, at, "false") {
+        return false;
+    }
+    return fallback;
+}
+
+/// The length of the well-formed UTF-8 character at `t[i]` (RFC 3629: no overlong
+/// forms, surrogates or code points past U+10FFFF), or 0.
+fn utf8_char(t: &tensor<u8, [?]>, i: i64) -> i64 {
+    let c = t[i];
+    if c < 128 {
+        return 1;
+    }
+    var n: i64 = 0;
+    var lo: u8 = 128;
+    var hi: u8 = 191;
+    if c >= 194 && c <= 223 {
+        n = 2;
+    } else if c >= 224 && c <= 239 {
+        n = 3;
+        if c == 224 {
+            lo = 160;
+        } else if c == 237 {
+            hi = 159;
+        }
+    } else if c >= 240 && c <= 244 {
+        n = 4;
+        if c == 240 {
+            lo = 144;
+        } else if c == 244 {
+            hi = 143;
+        }
+    }
+    if n == 0 || i + n > shape(t, 0) || t[i + 1] < lo || t[i + 1] > hi {
+        return 0;
+    }
+    for k in 2..n {
+        if t[i + k] < 128 || t[i + k] > 191 {
+            return 0;
+        }
+    }
+    return n;
+}
+
+/// Appends `t` as a quoted JSON string with escapes; bytes that are not well-formed
+/// UTF-8 become U+FFFD, so the result is always valid JSON.
+fn buf_json(b: &mut Buf, t: &tensor<u8, [?]>) {
+    buf_byte(b, 34);
+    var i: i64 = 0;
+    while i < shape(t, 0) {
+        let c = t[i];
+        let n = utf8_char(t, i);
+        if n == 0 {
+            buf_utf8(b, 65533);
+            i += 1;
+        } else if n > 1 {
+            for k in 0..n {
+                buf_byte(b, t[i + k]);
+            }
+            i += n;
+        } else {
+            if c == 34 || c == 92 {
+                buf_byte(b, 92);
+                buf_byte(b, c);
+            } else if c == 10 {
+                buf_str(b, "\\n");
+            } else if c == 13 {
+                buf_str(b, "\\r");
+            } else if c == 9 {
+                buf_str(b, "\\t");
+            } else if c < 32 {
+                buf_str(b, "\\u00");
+                buf_byte(b, (48 + c / 16) as u8);
+                let lo = c % 16;
+                if lo < 10 {
+                    buf_byte(b, 48 + lo);
+                } else {
+                    buf_byte(b, 87 + lo);
+                }
+            } else {
+                buf_byte(b, c);
+            }
+            i += 1;
+        }
+    }
+    buf_byte(b, 34);
+}

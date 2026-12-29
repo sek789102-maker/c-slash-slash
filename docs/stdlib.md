@@ -307,3 +307,440 @@ Graph neural networks over edge lists: GCN, mean aggregation (GraphSAGE) and gra
 | `fn mean_neighbors(g: &Graph, h: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | The mean of each node's neighbors and itself (GraphSAGE's mean aggregator). |
 | `fn max_of(x: &tensor<f32, [?]>) -> f32` | The largest element of `x`. |
 | `fn gat_layer(g: &Graph, h: &tensor<f32, [?, ?]>, w: &tensor<f32, [?, ?]>, a_src: &tensor<f32, [?]>, a_dst: &tensor<f32, [?]>) -> tensor<f32, [?, ?]>` | A single-head graph attention layer (Veličković et al., 2018): edge scores `leaky_relu(a_src . Wh_u + a_dst . Wh_v)` are normalized with a softmax over each node's incoming edges, and the node takes the weighted sum of its neighbors' `Wh`. |
+
+## std/binary
+
+Little-endian decoding of byte tensors and a growable byte buffer.
+
+| Declaration | Description |
+|---|---|
+| `fn le_u16(b: &tensor<u8, [?]>, at: i64) -> u16` | The unsigned 16-bit value at byte `at`. |
+| `fn le_u32(b: &tensor<u8, [?]>, at: i64) -> u32` | The unsigned 32-bit value at byte `at`. |
+| `fn le_u64(b: &tensor<u8, [?]>, at: i64) -> u64` | The unsigned 64-bit value at byte `at`. |
+| `fn le_i64(b: &tensor<u8, [?]>, at: i64) -> i64` | The signed 64-bit value at byte `at`. |
+| `fn le_i32(b: &tensor<u8, [?]>, at: i64) -> i32` | The signed 32-bit value at byte `at`. |
+| `fn le_f32(b: &tensor<u8, [?]>, at: i64) -> f32` | The IEEE single at byte `at`. |
+| `fn le_f64(b: &tensor<u8, [?]>, at: i64) -> f64` | The IEEE double at byte `at`. |
+| `fn le_f16(b: &tensor<u8, [?]>, at: i64) -> f32` | The IEEE half at byte `at`, widened to f32. |
+| `fn le_bf16(b: &tensor<u8, [?]>, at: i64) -> f32` | The bfloat16 at byte `at`, widened to f32 (exact). |
+| `fn bytes_at(b: &tensor<u8, [?]>, at: i64, s: str) -> bool` | True if the bytes at `at` spell `s`. |
+| `fn bytes_eq(b: &tensor<u8, [?]>, from: i64, to: i64, t: &tensor<u8, [?]>) -> bool` | True if `b[from..to]` equals `t`. |
+| `fn bytes_find(b: &tensor<u8, [?]>, s: str, from: i64) -> i64` | The first offset at or after `from` where `s` occurs, or -1. |
+| `fn bytes_slice(b: &tensor<u8, [?]>, from: i64, to: i64) -> tensor<u8, [?]>` | A copy of `b[from..to]`. |
+| `struct Buf { ... }` | A growable byte buffer: `data[0..len]` is the content. |
+| `fn buf_new() -> Buf` | An empty buffer. |
+| `fn buf_reserve(b: &mut Buf, n: i64)` | Makes room for `n` more bytes. |
+| `fn buf_byte(b: &mut Buf, x: u8)` | Appends one byte. |
+| `fn buf_add(b: &mut Buf, t: &tensor<u8, [?]>)` | Appends bytes. |
+| `fn buf_str(b: &mut Buf, s: str)` | Appends the bytes of a string literal. |
+| `fn buf_int(b: &mut Buf, v: i64)` | Appends a signed integer in decimal. |
+| `fn buf_fixed(b: &mut Buf, v: f64, places: i64)` | Appends `v` in decimal with `places` digits after the point (rounded). |
+| `fn buf_u32(b: &mut Buf, v: u32)` | Appends a little-endian unsigned 32-bit value. |
+| `fn buf_u64(b: &mut Buf, v: u64)` | Appends a little-endian unsigned 64-bit value. |
+| `fn buf_f32(b: &mut Buf, v: f32)` | Appends a little-endian IEEE single. |
+| `fn buf_f16(b: &mut Buf, v: f32)` | Appends a little-endian IEEE half (rounded to nearest even). |
+| `fn buf_bytes(b: &Buf) -> tensor<u8, [?]>` | The buffer's content. |
+
+## std/json
+
+JSON over byte tensors: member and element lookup, decoding, escaping (imports `json_scan`).
+
+| Declaration | Description |
+|---|---|
+| `fn json_get(s: &tensor<u8, [?]>, at: i64, key: str) -> i64` | The offset of member `key`'s value in the object at or after `at`, or -1. |
+| `fn json_len(s: &tensor<u8, [?]>, at: i64) -> i64` | The number of elements of the array (or members of the object) at `at`; -1 if there is none there. |
+| `fn json_item(s: &tensor<u8, [?]>, at: i64, k: i64) -> i64` | The offset of element `k` of the array at `at` (for an object: of member `k`'s key), or -1. |
+| `fn json_member_value(s: &tensor<u8, [?]>, key_at: i64) -> i64` | The offset of the value of the object member whose key is at `key_at`. |
+| `fn buf_utf8(b: &mut Buf, cp: i64)` | Appends code point `cp` as UTF-8. |
+| `fn json_u4(s: &tensor<u8, [?]>, at: i64) -> i64` | The 4 hex digits at `at` as a number. |
+| `fn json_str(s: &tensor<u8, [?]>, at: i64) -> tensor<u8, [?]>` | The decoded string at `at` (escapes and `\u` surrogate pairs become UTF-8); empty if there is no string there. |
+| `fn json_num(s: &tensor<u8, [?]>, at: i64) -> f64` | The number at `at` (NaN if there is none). |
+| `fn json_int(s: &tensor<u8, [?]>, at: i64, fallback: i64) -> i64` | The number at `at` as an integer (truncated), or `fallback` if there is none. |
+| `fn json_bool(s: &tensor<u8, [?]>, at: i64, fallback: bool) -> bool` | The boolean at `at`, or `fallback`. |
+| `fn utf8_char(t: &tensor<u8, [?]>, i: i64) -> i64` | The length of the well-formed UTF-8 character at `t[i]` (RFC 3629: no overlong forms, surrogates or code points past U+10FFFF), or 0. |
+| `fn buf_json(b: &mut Buf, t: &tensor<u8, [?]>)` | Appends `t` as a quoted JSON string with escapes; bytes that are not well-formed UTF-8 become U+FFFD, so the result is always valid JSON. |
+
+## std/json_scan
+
+The JSON scanner: where each value ends, and validation (RFC 8259).
+
+| Declaration | Description |
+|---|---|
+| `fn json_ws(s: &tensor<u8, [?]>, i: i64) -> i64` | The offset of the first non-whitespace byte at or after `i`. |
+| `fn json_digits(s: &tensor<u8, [?]>, i: i64) -> i64` | The offset past the decimal digits starting at `i`. |
+| `fn json_hex(c: u8) -> i64` | The value of hex digit `c`, or -1. |
+| `fn json_str_end(s: &tensor<u8, [?]>, i: i64) -> i64` | The offset just past the string starting at `i` (a `"`), or -1. |
+| `fn json_num_end(s: &tensor<u8, [?]>, i: i64) -> i64` | The offset just past the number starting at `i`, or -1. |
+| `fn json_end(s: &tensor<u8, [?]>, i: i64) -> i64` | The offset just past the value starting at or after `i` (leading whitespace is skipped), or -1 if there is no valid value there. |
+| `fn json_valid(s: &tensor<u8, [?]>) -> bool` | True if `s` is exactly one JSON value (with optional surrounding whitespace). |
+
+## std/safetensors
+
+Reading and writing `.safetensors` files (F32, F16, BF16, F64, I8, U8, I32, I64).
+
+| Declaration | Description |
+|---|---|
+| `struct SafeTensors { ... }` | An opened file: `ok` is false if it could not be read or parsed. |
+| `fn st_open(path: str) -> SafeTensors` | Opens and validates `path`. |
+| `fn st_count(f: &SafeTensors) -> i64` | The number of tensors (`__metadata__` is not counted). |
+| `fn st_name(f: &SafeTensors, k: i64) -> tensor<u8, [?]>` | The name of tensor `k` (in file order). |
+| `fn st_find(f: &SafeTensors, name: str) -> i64` | The header entry of tensor `name`, or -1. |
+| `fn st_rank(f: &SafeTensors, name: str) -> i64` | The rank of tensor `name` (-1 if absent). |
+| `fn st_dim(f: &SafeTensors, name: str, axis: i64) -> i64` | Size `axis` of tensor `name` (-1 if absent). |
+| `fn st_numel(f: &SafeTensors, name: str) -> i64` | The element count of tensor `name` (-1 if absent). |
+| `fn st_dtype_size(dt: &tensor<u8, [?]>) -> i64` | The element size in bytes of a dtype name, or 0 if unsupported. |
+| `fn st_f32(f: &SafeTensors, name: str) -> tensor<f32, [?]>` | Tensor `name` as flat f32 values in row-major order (empty if absent, of an unsupported dtype, or if its byte range does not match its shape). |
+| `fn st_matrix(f: &SafeTensors, name: str) -> tensor<f32, [?, ?]>` | Tensor `name` as a matrix (a rank-1 tensor becomes one row). |
+| `fn st_meta(f: &SafeTensors, key: str) -> tensor<u8, [?]>` | The `__metadata__` value of `key` (empty if absent). |
+| `struct StWriter { ... }` | A file being written: header JSON and data so far. |
+| `fn st_writer() -> StWriter` | An empty file. |
+| `fn st_add_meta(w: &mut StWriter, key: str, value: str)` | Adds a string to `__metadata__`. |
+| `fn st_add(w: &mut StWriter, name: str, values: &tensor<f32, [?]>, dims: &tensor<i64, [?]>)` | Adds F32 tensor `name` with `values` (row-major) and `dims`. |
+| `fn st_add_matrix(w: &mut StWriter, name: str, m: &tensor<f32, [?, ?]>)` | Adds a matrix. |
+| `fn st_add_vector(w: &mut StWriter, name: str, v: &tensor<f32, [?]>)` | Adds a vector. |
+| `fn st_save(w: &StWriter, path: str) -> bool` | Writes the file; the header is padded with spaces to a multiple of 8 bytes. |
+
+## std/ggml
+
+ggml / llama.cpp encodings (F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q4_K, Q5_K, Q6_K, TQ1_0, TQ2_0), bit-exact with ggml, and quantized matrices.
+
+| Declaration | Description |
+|---|---|
+| `const GGML_F32: i64 = 0` | constant |
+| `const GGML_F16: i64 = 1` | constant |
+| `const GGML_Q4_0: i64 = 2` | constant |
+| `const GGML_Q4_1: i64 = 3` | constant |
+| `const GGML_Q5_0: i64 = 6` | constant |
+| `const GGML_Q5_1: i64 = 7` | constant |
+| `const GGML_Q8_0: i64 = 8` | constant |
+| `const GGML_Q4_K: i64 = 12` | constant |
+| `const GGML_Q5_K: i64 = 13` | constant |
+| `const GGML_Q6_K: i64 = 14` | constant |
+| `const GGML_BF16: i64 = 30` | constant |
+| `const GGML_TQ1_0: i64 = 34` | constant |
+| `const GGML_TQ2_0: i64 = 35` | constant |
+| `fn ggml_block_elems(t: i64) -> i64` | Elements per block of encoding `t` (0 if unsupported). |
+| `fn ggml_block_bytes(t: i64) -> i64` | Bytes per block of encoding `t` (0 if unsupported). |
+| `fn ggml_bytes(t: i64, n: i64) -> i64` | Bytes of `n` elements in encoding `t` (`n` a multiple of the block size). |
+| `fn k_scale(b: &tensor<u8, [?]>, s: i64, j: i64) -> i64` | The 6-bit scale `j` of a K-quant block (scales at byte `s`). |
+| `fn k_min(b: &tensor<u8, [?]>, s: i64, j: i64) -> i64` | The 6-bit minimum `j` of a K-quant block (scales at byte `s`). |
+| `fn trit(q: u8, n: i64) -> f32` | The trit (0, 1 or 2) in the top of `q * 3^n` (TQ1_0 packing). |
+| `fn ggml_block(b: &tensor<u8, [?]>, p: i64, t: i64, out: &mut tensor<f32, [?]>, y: i64)` | Decodes one block of encoding `t` at byte `p` into `out[y..]`. |
+| `fn ggml_decode(b: &tensor<u8, [?]>, at: i64, t: i64, n: i64, out: &mut tensor<f32, [?]>, o: i64)` | Decodes `n` elements of encoding `t` starting at byte `at` into `out[o..o + n]`. |
+| `fn absmax(x: &tensor<f32, [?]>, from: i64, n: i64) -> f32` | The largest `\|x\|` of `x[from..from + n]`. |
+| `fn ggml_encode(w: &mut Buf, x: &tensor<f32, [?]>, from: i64, n: i64, t: i64)` | Appends `x[from..from + n]` in encoding `t` (F32, F16, BF16, Q8_0, Q4_0, TQ1_0, TQ2_0), rounding as ggml's reference quantizers do. |
+| `fn tq1_pack(w: &mut Buf, x: &tensor<f32, [?]>, s: i64, id: f32)` | Packs 256 trits `round(x * id)` as TQ1_0: 5 per byte over 48 bytes, 4 per byte over 4. |
+| `struct QMatrix { ... }` | A `[rows, cols]` matrix stored encoded, one row of blocks after another. |
+| `fn qmatrix(m: &tensor<f32, [?, ?]>, kind: i64) -> QMatrix` | Encodes `m` (its columns a multiple of the block size of `kind`). |
+| `fn qrows(q: &QMatrix, r0: i64, r1: i64) -> tensor<f32, [?, ?]>` | Rows `r0..r1` decoded. |
+| `fn qdequant(q: &QMatrix) -> tensor<f32, [?, ?]>` | The whole matrix decoded. |
+| `fn qmatmul(x: &tensor<f32, [?, ?]>, q: &QMatrix) -> tensor<f32, [?, ?]>` | `x @ transpose(W)` for `x` `[t, cols]` (a linear layer with PyTorch / GGUF weight layout `[out, in]`), decoding 64 rows of `W` at a time. |
+
+## std/gguf
+
+Reading GGUF files: metadata, tensor directory, decoding, quantized weights (imports `gguf_writer`).
+
+| Declaration | Description |
+|---|---|
+| `struct Gguf { ... }` | An indexed file: `ok` is false if it could not be read or is malformed. |
+| `fn gguf_skip(d: &tensor<u8, [?]>, at: i64, t: i64) -> i64` | The offset just past a value of GGUF type `t` at `at`, or -1 if it overruns. |
+| `fn gguf_open(path: str) -> Gguf` | Opens and indexes `path`. |
+| `fn gguf_key(g: &Gguf, key: str) -> i64` | The index of metadata key `key`, or -1. |
+| `fn gguf_type_at(g: &Gguf, k: i64) -> i64` | Offset of the type field of metadata entry `k`. |
+| `fn gguf_key_count(g: &Gguf) -> i64` | The number of metadata entries. |
+| `fn gguf_key_name(g: &Gguf, k: i64) -> tensor<u8, [?]>` | The name of metadata entry `k`. |
+| `fn gguf_string_at(g: &Gguf, at: i64) -> tensor<u8, [?]>` | A GGUF string (u64 length + bytes) at byte `at`. |
+| `fn gguf_scalar(g: &Gguf, at: i64, t: i64) -> f64` | A scalar of GGUF type `t` at `at`, as f64. |
+| `fn gguf_scalar_in(d: &tensor<u8, [?]>, at: i64, t: i64) -> f64` | A scalar of GGUF type `t` at byte `at` of `d`, as f64. |
+| `fn gguf_int(g: &Gguf, key: str, fallback: i64) -> i64` | Numeric (or boolean) metadata `key` as an integer, or `fallback`. |
+| `fn gguf_float(g: &Gguf, key: str, fallback: f64) -> f64` | Numeric metadata `key` as f64, or `fallback`. |
+| `fn gguf_str(g: &Gguf, key: str) -> tensor<u8, [?]>` | String metadata `key` (empty if absent). |
+| `fn gguf_arr_len(g: &Gguf, key: str) -> i64` | The length of array metadata `key` (-1 if absent or not an array). |
+| `fn gguf_arr_offsets(g: &Gguf, key: str) -> tensor<i64, [?]>` | The byte offset of every element of array metadata `key` (for strings: use `gguf_string_at`). |
+| `fn gguf_arr_f32(g: &Gguf, key: str) -> tensor<f32, [?]>` | Numeric array metadata `key` as f32 values (empty if absent). |
+| `fn gguf_tensor_count(g: &Gguf) -> i64` | The number of tensors. |
+| `fn gguf_tensor_name(g: &Gguf, i: i64) -> tensor<u8, [?]>` | The name of tensor `i`. |
+| `fn gguf_tensor(g: &Gguf, name: str) -> i64` | The index of tensor `name`, or -1. |
+| `fn gguf_find(g: &Gguf, name: &tensor<u8, [?]>) -> i64` | The index of the tensor named by bytes `name`, or -1. |
+| `fn gguf_dims_at(g: &Gguf, i: i64) -> i64` | Offset of the dimension count in tensor `i`'s directory entry. |
+| `fn gguf_rank(g: &Gguf, i: i64) -> i64` | The rank of tensor `i`. |
+| `fn gguf_dim(g: &Gguf, i: i64, axis: i64) -> i64` | Size `axis` of tensor `i` in row-major order (the reverse of ggml's `ne`). |
+| `fn gguf_numel(g: &Gguf, i: i64) -> i64` | The element count of tensor `i`. |
+| `fn gguf_kind(g: &Gguf, i: i64) -> i64` | The ggml encoding of tensor `i` (`GGML_Q4_K`, ...). |
+| `fn gguf_offset(g: &Gguf, i: i64) -> i64` | The absolute byte offset of tensor `i`'s data. |
+| `fn gguf_readable(g: &Gguf, i: i64) -> bool` | True if tensor `i` can be decoded: a supported encoding, and its data is in the file. |
+| `fn gguf_f32(g: &Gguf, name: str) -> tensor<f32, [?]>` | Tensor `name` decoded to flat f32 in row-major order (empty if absent or unreadable). |
+| `fn gguf_f32_at(g: &Gguf, i: i64) -> tensor<f32, [?]>` | Tensor `i` decoded to flat f32 in row-major order (empty if `i` < 0 or unreadable). |
+| `fn gguf_matrix(g: &Gguf, name: str) -> tensor<f32, [?, ?]>` | Tensor `name` decoded to a `[rows, cols]` matrix (a vector becomes one row). |
+| `fn gguf_matrix_at(g: &Gguf, i: i64) -> tensor<f32, [?, ?]>` | Tensor `i` decoded to a `[rows, cols]` matrix (a vector becomes one row). |
+| `fn gguf_qmatrix(g: &Gguf, name: str) -> QMatrix` | 2-D tensor `name` kept in its file encoding (empty if absent or unreadable). |
+
+## std/gguf_writer
+
+Writing GGUF files: metadata and tensors in any encoding of `std/ggml`.
+
+| Declaration | Description |
+|---|---|
+| `struct GgufWriter { ... }` | A file being written. |
+| `fn gguf_writer() -> GgufWriter` | An empty file. |
+| `fn gguf_put_string(b: &mut Buf, s: &tensor<u8, [?]>)` | Appends a GGUF string (u64 length, bytes). |
+| `fn gguf_put_key(w: &mut GgufWriter, key: str, t: i64)` | Appends a metadata key and its value type. |
+| `fn gguf_add_str(w: &mut GgufWriter, key: str, value: str)` | Adds string metadata. |
+| `fn gguf_add_u32(w: &mut GgufWriter, key: str, value: i64)` | Adds u32 metadata. |
+| `fn gguf_add_f32(w: &mut GgufWriter, key: str, value: f32)` | Adds f32 metadata. |
+| `fn gguf_add_strings(w: &mut GgufWriter, key: str, text: &tensor<u8, [?]>, ends: &tensor<i64, [?]>)` | Adds an array of strings given as concatenated bytes and end offsets. |
+| `fn gguf_add_f32s(w: &mut GgufWriter, key: str, v: &tensor<f32, [?]>)` | Adds an array of f32. |
+| `fn gguf_add_values(w: &mut GgufWriter, name: str, values: &tensor<f32, [?]>, rows: i64, cols: i64, kind: i64)` | Adds tensor `name` from row-major `values` with dims `[rows, cols]` (`rows` = 0 for a vector) in encoding `kind`. |
+| `fn gguf_add_named(w: &mut GgufWriter, name: &tensor<u8, [?]>, values: &tensor<f32, [?]>, rows: i64, cols: i64, kind: i64)` | `gguf_add_values` with the name given as bytes. |
+| `fn gguf_add_matrix(w: &mut GgufWriter, name: str, m: &tensor<f32, [?, ?]>, kind: i64)` | Adds a weight matrix in encoding `kind` (columns a multiple of its block size). |
+| `fn gguf_add_vector(w: &mut GgufWriter, name: str, v: &tensor<f32, [?]>)` | Adds an F32 vector. |
+| `fn gguf_save(w: &GgufWriter, path: str) -> bool` | Writes the file (version 3, 32-byte alignment). |
+
+## std/quant
+
+int8 (W8A8) and 1.58-bit ternary (BitNet b1.58) weights on the integer GEMM, and `bitlinear` for quantization-aware training.
+
+| Declaration | Description |
+|---|---|
+| `struct Int8Rows { ... }` | Per-row int8 activations: `x ~ q * scale[row]`. |
+| `struct Int8Weight { ... }` | An int8 weight `[in, out]`: `w ~ q * scale[column]`. |
+| `struct Ternary { ... }` | A ternary weight `[in, out]`: `w ~ q * scale` with `q` in {-1, 0, 1}. |
+| `fn row_absmax(x: &tensor<f32, [?, ?]>) -> tensor<f32, [?]>` | The largest `\|x\|` of every row. |
+| `fn clamp1(x: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | `x` clamped to [-1, 1] (differentiable; gradient 1 inside, 0 outside). |
+| `fn int8_rows(x: &tensor<f32, [?, ?]>) -> Int8Rows` | Rows quantized symmetrically to int8 (absmax per row). |
+| `fn int8_weight(w: &tensor<f32, [?, ?]>) -> Int8Weight` | A weight quantized to int8 per output column. |
+| `fn int8_matmul(x: &tensor<f32, [?, ?]>, w: &Int8Weight) -> tensor<f32, [?, ?]>` | `x @ w` on the int8 GEMM: activations quantized per row, i32 accumulation. |
+| `fn int8_dequant(w: &Int8Weight) -> tensor<f32, [?, ?]>` | The int8 weight decoded. |
+| `fn absmean(w: &tensor<f32, [?, ?]>) -> f32` | The absmean scale of BitNet b1.58, the mean of `\|w\|`, rounded to f16 (so TQ1_0 files, which store an f16 scale per block, hold it exactly) and at least 1e-4. |
+| `fn ternary(w: &tensor<f32, [?, ?]>) -> Ternary` | A weight rounded to {-1, 0, 1} times its absmean. |
+| `fn ternary_matmul(x: &tensor<f32, [?, ?]>, t: &Ternary) -> tensor<f32, [?, ?]>` | `x @ w` for a ternary weight: int8 activations times {-1, 0, 1} on the int8 GEMM. |
+| `fn ternary_dequant(t: &Ternary) -> tensor<f32, [?, ?]>` | The ternary weight decoded. |
+| `fn ternary_qmatrix(t: &Ternary) -> QMatrix` | The ternary weight as a ggml TQ1_0 matrix in `[out, in]` layout (`in` a multiple of 256), exact: every block's scale is the absmean. |
+| `fn bitlinear(x: &tensor<f32, [?, ?]>, w: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | A linear layer trained for 1.58-bit inference: the forward pass multiplies int8 activations by ternary weights (both fake-quantized in f32); gradients pass straight through the rounding to the latent full-precision `w` and `x`. |
+
+## std/bpe
+
+Byte-level BPE tokenizers: training, encoding (lowest merge rank first) and decoding. See [inference.md](inference.md).
+
+| Declaration | Description |
+|---|---|
+| `struct Bpe { ... }` | A tokenizer: the bytes of every token (`text[ends[i - 1]..ends[i]]`), the merges in rank order, the token of each byte, an index of merges by left token, the pre-tokenizer. |
+| `fn bpe_vocab(b: &Bpe) -> i64` | The vocabulary size. |
+| `fn bpe_token(b: &Bpe, id: i64) -> tensor<u8, [?]>` | The bytes of token `id`. |
+| `fn bpe_rank(b: &Bpe, x: i64, y: i64) -> i64` | The rank of the merge that joins `x` and `y`, or -1. |
+| `fn bpe_build(text: &tensor<u8, [?]>, ends: &tensor<i64, [?]>, left: &tensor<i64, [?]>, right: &tensor<i64, [?]>, result: &tensor<i64, [?]>, byte_tok: &tensor<i64, [?]>, pre: i64) -> Bpe` | A tokenizer from its vocabulary and merges (builds the merge index). |
+| `fn bpe_from_merges(left: &tensor<i64, [?]>, right: &tensor<i64, [?]>) -> Bpe` | A trained tokenizer from its merges: bytes are tokens 0..255, merge `k` is token `256 + k`; GPT-2 pre-tokenization. |
+| `fn bpe_train(corpus: &tensor<u8, [?]>, vocab: i64) -> Bpe` | Learns `vocab - 256` merges from `corpus` (fewer if no pair occurs twice). |
+| `fn bpe_encode(b: &Bpe, t: &tensor<u8, [?]>) -> tensor<i64, [?]>` | The tokens of `t`. |
+| `fn bpe_decode(b: &Bpe, ids: &tensor<i64, [?]>) -> tensor<u8, [?]>` | The bytes of tokens `ids`. |
+
+## std/pretok
+
+The pre-tokenizers of GPT-2 and Llama 3 (their regular expressions, matched exactly).
+
+| Declaration | Description |
+|---|---|
+| `const PRE_GPT2: i64 = 1` | Pre-tokenizer of GPT-2. |
+| `const PRE_LLAMA3: i64 = 2` | Pre-tokenizer of Llama 3. |
+| `fn utf8_len_at(t: &tensor<u8, [?]>, i: i64) -> i64` | The length of the UTF-8 character at byte `i` (1 for a byte that does not start one). |
+| `fn pre_class(u: &tensor<i64, [?, ?]>, t: &tensor<u8, [?]>, i: i64) -> i64` | The class of the character at byte `i`: 0 other, 1 letter, 2 number, 3 white space. |
+| `fn pre_contraction(t: &tensor<u8, [?]>, i: i64, fold: bool) -> i64` | The length of the contraction (`'s 't 're 've 'm 'll 'd`) at `i`, or 0; `fold` ignores case. |
+| `fn pre_run(u: &tensor<i64, [?, ?]>, t: &tensor<u8, [?]>, i: i64, k: i64, most: i64) -> i64` | The end of the run of at most `most` characters of class `k` from `i`. |
+| `fn pre_spaces(u: &tensor<i64, [?, ?]>, t: &tensor<u8, [?]>, i: i64) -> i64` | The end of a white-space piece at `i` (`\s+(?!\S)\|\s+`): the run, less its last character when something follows it. |
+| `fn pre_gpt2(u: &tensor<i64, [?, ?]>, t: &tensor<u8, [?]>, i: i64) -> i64` | The end of the GPT-2 piece at `i`: `'s\|'t\|'re\|'ve\|'m\|'ll\|'d\| ?\p{L}+\| ?\p{N}+\| ?[^\s\p{L}\p{N}]+\|\s+(?!\S)\|\s+`. |
+| `fn pre_llama3(u: &tensor<i64, [?, ?]>, t: &tensor<u8, [?]>, i: i64) -> i64` | The end of the Llama 3 piece at `i`: `(?i:'s\|'t\|'re\|'ve\|'m\|'ll\|'d)\| [^\r\n\p{L}\p{N}]?\p{L}+\|\p{N}{1,3}\| ?[^\s\p{L}\p{N}]+[\r\n]*\|\s*[\r\n]+\|\s+(?!\S)\|\s+`. |
+| `fn pretok_end(u: &tensor<i64, [?, ?]>, t: &tensor<u8, [?]>, i: i64, pre: i64) -> i64` | The end of the piece of `t` at `i` under pre-tokenizer `pre` (`u` from `unicode_ranges`). |
+
+## std/unicode
+
+Unicode letter / number / white-space ranges for the pre-tokenizers (generated by `scripts/gen_unicode_tables.py`).
+
+| Declaration | Description |
+|---|---|
+| `const UNI_OTHER: i64 = 0` | Character classes: 0 other, 1 letter, 2 number, 3 white space. |
+| `fn unicode_ranges() -> tensor<i64, [?, ?]>` | The class ranges `[start, end, class]`, sorted, 807 of them. |
+| `fn unicode_class(ranges: &tensor<i64, [?, ?]>, cp: i64) -> i64` | The class of code point `cp` in `ranges` (binary search). |
+
+## std/bpe_gguf
+
+BPE tokenizers in GGUF files (`tokenizer.ggml.*`, GPT-2 byte map), as llama.cpp stores them.
+
+| Declaration | Description |
+|---|---|
+| `fn gpt2_kept(b: i64) -> bool` | True for the bytes GPT-2's map keeps as themselves. |
+| `fn gpt2_chars() -> tensor<i64, [?]>` | The character GPT-2's map writes each byte as (the others in order from 256). |
+| `fn gpt2_bytes() -> tensor<i64, [?]>` | Byte of each character code below 324 (-1 for codes the map does not produce). |
+| `fn gpt2_unmap(out: &mut Buf, s: &tensor<u8, [?]>, from: i64, to: i64, inv: &tensor<i64, [?]>)` | Appends the bytes that mapped string `s[from..to]` stands for (characters outside the map, as in special tokens, are kept as UTF-8). |
+| `fn bytes_hash(b: &tensor<u8, [?]>, from: i64, to: i64) -> i64` | FNV-1a hash of `b[from..to]`. |
+| `fn token_table(text: &tensor<u8, [?]>, ends: &tensor<i64, [?]>) -> tensor<i64, [?]>` | A hash table of the tokens of `text` / `ends`: slot -> token id, -1 empty. |
+| `fn token_find(slots: &tensor<i64, [?]>, text: &tensor<u8, [?]>, ends: &tensor<i64, [?]>, b: &tensor<u8, [?]>, from: i64, to: i64) -> i64` | The token whose bytes are `b[from..to]`, or -1. |
+| `fn bpe_from_gguf(g: &Gguf) -> Bpe` | The tokenizer of a GGUF file; vocabulary size 0 if it has none of this kind or a merge names an unknown token. |
+| `fn gpt2_map(out: &mut Buf, b: &tensor<u8, [?]>, map: &tensor<i64, [?]>)` | Appends token bytes `b` written with GPT-2's map (`map` from `gpt2_chars`). |
+| `fn bpe_to_gguf(w: &mut GgufWriter, b: &Bpe)` | Adds the tokenizer to a GGUF file in llama.cpp's form. |
+
+## std/kvcache
+
+KV caches for many sequences: f32 or int8 entries, sliding window with attention sinks.
+
+| Declaration | Description |
+|---|---|
+| `struct KvCache { ... }` | Keys and values `[layers, slots, cap, kv_heads, head_dim]` per sequence slot. |
+| `fn kv_cache(layers: i64, slots: i64, cap: i64, kv_heads: i64, head_dim: i64, q8: bool, sink: i64) -> KvCache` | An empty cache of `cap` entries per slot; `q8` stores entries as int8; when a slot is full the oldest entries after the first `sink` are dropped. |
+| `fn kv_bytes(c: &KvCache) -> i64` | Bytes the cache holds for its entries. |
+| `fn kv_reset(c: &mut KvCache, slot: i64)` | Empties `slot` for a new sequence. |
+| `fn kv_truncate(c: &mut KvCache, slot: i64, n: i64)` | Keeps only the first `n` entries of `slot` (undoes rejected speculative tokens). |
+| `fn kv_make_room(c: &mut KvCache, slot: i64, t: i64)` | Drops the oldest entries after the sinks of `slot` until `t` more fit. |
+| `fn kv_put(c: &mut KvCache, l: i64, slot: i64, at: i64, k: &tensor<f32, [?, ?, ?]>, v: &tensor<f32, [?, ?, ?]>)` | Writes keys and values `[n, kv_heads, head_dim]` of layer `l` at entries `at..at + n`. |
+| `fn kv_get(c: &KvCache, l: i64, slot: i64, n: i64, values: bool) -> tensor<f32, [?, ?, ?]>` | Entries `0..n` of layer `l`: the keys (`values` false) or values, `[n, kv_heads, head_dim]`. |
+
+## std/llm
+
+A Llama-architecture model (RMSNorm, RoPE, grouped-query attention, SwiGLU): batched cached forward passes, GGUF loading and saving.
+
+| Declaration | Description |
+|---|---|
+| `struct Llm { ... }` | A model: sizes, then weights (`L` = layers, `hd` = head_dim). |
+| `fn llm_zeros(vocab: i64, dim: i64, layers: i64, heads: i64, kv_heads: i64, hidden: i64, ctx: i64) -> Llm` | A model with zero weights (norm gains one). |
+| `fn stacked_randn(r: &mut Rng, layers: i64, rows: i64, cols: i64) -> tensor<f32, [?, ?, ?]>` | Normal weights of std `1/sqrt(fan_in)`. |
+| `fn llm_random(r: &mut Rng, vocab: i64, dim: i64, layers: i64, heads: i64, kv_heads: i64, hidden: i64) -> Llm` | A model with random weights; `heads` a multiple of `kv_heads`. |
+| `fn llm_params(m: &Llm) -> i64` | The number of weights. |
+| `fn llm_cache(m: &Llm, slots: i64, cap: i64, q8: bool, sink: i64) -> KvCache` | A cache for `slots` sequences of up to `cap` entries each (see std/kvcache.c2). |
+| `fn rope_at(pos: &tensor<i64, [?]>, d: i64, base: f64) -> Rope` | Rotary tables for the positions `pos` (row `i` holds position `pos[i]`). |
+| `fn gqa(q: &tensor<f32, [?, ?, ?]>, k: &tensor<f32, [?, ?, ?]>, v: &tensor<f32, [?, ?, ?]>, mask: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?, ?]>` | Grouped-query attention (Ainslie et al., 2023): `q` `[t, heads, d]`; `k`, `v` `[s, kv_heads, d]`, each shared by `heads / kv_heads` consecutive query heads; `mask` `[t, s]` added to the scores. Returns `[t, heads, d]`. |
+| `fn llm_step(m: &Llm, c: &mut KvCache, ids: &tensor<i64, [?]>, slots: &tensor<i64, [?]>) -> tensor<f32, [?, ?]>` | Logits `[n, vocab]` of token `ids[i]` appended to sequence `slots[i]`: rows of one slot are consecutive and in order. Writes their keys and values to the cache. |
+| `fn llm_forward(m: &Llm, c: &mut KvCache, ids: &tensor<i64, [?]>) -> tensor<f32, [?, ?]>` | `llm_step` for tokens `ids` of the sequence in slot 0. |
+| `fn llm_logits(m: &Llm, ids: &tensor<i64, [?]>) -> tensor<f32, [?, ?]>` | Logits `[t, vocab]` of a whole sequence, with no cache kept. |
+| `fn blk_name(l: i64, suffix: str) -> tensor<u8, [?]>` | The GGUF name `blk.<l>.<suffix>`. |
+| `fn gguf_weight(g: &Gguf, name: &tensor<u8, [?]>, rows: i64, cols: i64, t: bool, ok: &mut bool) -> tensor<f32, [?, ?]>` | Tensor `name` as `[rows, cols]` (transposed from the file when `t`); clears `ok` and gives zeros when it is missing, unreadable or of another shape. |
+| `fn llm_from_gguf(g: &Gguf) -> Llm` | The model in a `llama` GGUF file; `vocab` is 0 if the file is not one or a weight is missing. |
+| `fn gguf_add_weight(f: &mut GgufWriter, name: &tensor<u8, [?]>, w: &tensor<f32, [?, ?]>, kind: i64)` | Adds `w` `[in, out]` as the ggml matrix `[out, in]` named `name`. |
+| `fn llm_to_gguf(f: &mut GgufWriter, m: &Llm, kind: i64)` | Adds the model's metadata and weights in llama.cpp's layout; matrices in encoding `kind` (norms stay F32). |
+
+## std/sample
+
+Sampling (temperature, top-k, top-p), generation and speculative decoding.
+
+| Declaration | Description |
+|---|---|
+| `struct Sampler { ... }` | How tokens are drawn: `temp` 0 is greedy; `top_k` 0 and `top_p` 1 keep every token. |
+| `fn greedy() -> Sampler` | Always the most likely token. |
+| `fn argsort_desc(x: &tensor<f32, [?]>) -> tensor<i64, [?]>` | Indices of `x` from the largest value to the smallest (stable merge sort). |
+| `fn token_probs(x: &tensor<f32, [?]>, s: &Sampler) -> tensor<f32, [?]>` | The distribution `s` draws from, given logits `x`. |
+| `fn draw(r: &mut Rng, p: &tensor<f32, [?]>) -> i64` | A token drawn from distribution `p`. |
+| `fn pick(x: &tensor<f32, [?]>, s: &Sampler, r: &mut Rng) -> i64` | The next token after logits `x` (greedy draws use no randomness). |
+| `fn generate(m: &Llm, c: &mut KvCache, prompt: &tensor<i64, [?]>, n: i64, s: &Sampler, r: &mut Rng) -> tensor<i64, [?]>` | `n` tokens generated after `prompt` in cache slot 0. |
+| `struct Speculation { ... }` | Generated tokens and how the draft fared. |
+| `fn speculate(target: &Llm, tc: &mut KvCache, draft: &Llm, dc: &mut KvCache, prompt: &tensor<i64, [?]>, n: i64, k: i64, s: &Sampler, r: &mut Rng) -> Speculation` | Generates `n` tokens after `prompt` with `target` (cache `tc`), `draft` (cache `dc`) proposing `k` at a time. Greedy `s` gives exactly `generate`'s greedy tokens. |
+
+## std/batch
+
+Continuous batching: many requests in one forward pass, chunked prefill, slots freed as requests finish.
+
+| Declaration | Description |
+|---|---|
+| `struct Batch { ... }` | Requests and their state; request `i`'s prompt is `prompts[starts[i]..starts[i + 1]]`; `row[i]` is the logits row of its next token after `batch_forward` (-1: none yet). |
+| `fn batch_new(slots: i64, chunk: i64, max_new: i64, stop: i64) -> Batch` | An empty queue for `slots` slots, prompt chunks of up to `chunk` tokens, at most `max_new` tokens per request, ending early at token `stop` (-1: never). |
+| `fn batch_add(b: &mut Batch, prompt: &tensor<i64, [?]>, n: i64, s: &Sampler) -> i64` | Queues `prompt` (at least one token) for up to `n` new tokens drawn by `s`; returns its id. |
+| `fn batch_clear(b: &mut Batch)` | Forgets every request (call when none is running or waiting). |
+| `fn batch_busy(b: &Batch) -> bool` | True if some request is running or waiting. |
+| `fn batch_done(b: &Batch, id: i64) -> bool` | True once request `id` has finished. |
+| `fn batch_tokens(b: &Batch, id: i64) -> tensor<i64, [?]>` | The tokens request `id` has generated so far. |
+| `fn batch_admit(b: &mut Batch, c: &mut KvCache)` | Starts waiting requests in free slots (in arrival order). |
+| `fn batch_forward(m: &Llm, c: &mut KvCache, b: &mut Batch) -> tensor<f32, [?, ?]>` | Runs one batched pass over the running requests (after admitting waiting ones) and returns its logits; `row[id]` marks the requests that now need a token. |
+| `fn batch_push(b: &mut Batch, id: i64, tok: i64)` | Appends token `tok` to request `id`; it finishes at its budget or at `stop`. |
+| `fn batch_end(b: &mut Batch, id: i64)` | Ends request `id` now (e.g. its output is complete). |
+| `fn batch_sampler(b: &Batch, id: i64) -> Sampler` | The sampler of request `id`. |
+| `fn batch_step(m: &Llm, c: &mut KvCache, b: &mut Batch, r: &mut Rng) -> i64` | One step: a batched pass, then a token for each request that needs one, drawn with its sampler; returns how many requests ran. |
+| `fn batch_run(m: &Llm, c: &mut KvCache, b: &mut Batch, r: &mut Rng) -> i64` | Runs steps until every queued request has finished; returns the number of steps. |
+
+## std/constrain
+
+JSON-constrained generation: a byte-level JSON automaton masks every token that cannot continue valid JSON.
+
+| Declaration | Description |
+|---|---|
+| `struct JsonState { ... }` | Modes: 0 value expected, 1 after a value, 2 key expected, 3 colon expected, 4 in a string, 5 in a number (`sub` 0..7), 6 in a literal (`sub` bytes left), 7 complete, 8 rejected. `stack` holds the open brackets (`{` or `[`); `fresh`: the innermost one was just opened (so it may close at once). |
+| `fn json_state(object: bool, max_depth: i64) -> JsonState` | The start state; `object` true accepts only a JSON object at the top level. |
+| `fn json_copy(st: &JsonState) -> JsonState` | A copy of `st`. |
+| `fn json_value_end(st: &mut JsonState)` | After a complete value: back in the enclosing container, or done. |
+| `fn json_value_start(st: &mut JsonState, c: u8)` | Byte `c` where a value may start (mode 0). |
+| `fn json_lit_byte(lit: i64, left: i64) -> u8` | The byte of literal `lit` (`t`, `f` or `n`) that `left` remaining bytes expect. |
+| `fn json_feed(st: &mut JsonState, c: u8) -> bool` | Feeds byte `c`; returns false (mode 8) if no valid JSON text continues this way. |
+| `fn json_string_byte(st: &mut JsonState, c: u8)` | A byte inside a string: `sub` 0 plain, 1 after `\`, 2..5 hex digits of `\u` left + 1. |
+| `fn json_number_byte(st: &mut JsonState, c: u8)` | A byte of a number. `sub`: 0 after `-`, 1 after a leading 0, 2 in the integer, 3 after `.`, 4 in the fraction, 5 after `e`, 6 after its sign, 7 in the exponent. |
+| `fn json_min_close(st: &JsonState) -> i64` | The fewest bytes that complete the text from `st` (0 when complete). |
+| `fn json_pack(st: &JsonState) -> tensor<i64, [?]>` | `st` as numbers (for keeping one state per request in a tensor row). |
+| `fn json_unpack(p: &tensor<i64, [?]>) -> JsonState` | The state `json_pack` gave `p`. |
+| `fn json_mask(st: &JsonState, tok: &Bpe, x: &tensor<f32, [?]>, left: i64) -> tensor<f32, [?]>` | Logits `x` with every token that `json_token_ok` rejects set to -1e30. |
+| `fn json_feed_token(st: &mut JsonState, tok: &Bpe, id: i64)` | Feeds the bytes of token `id`. |
+| `fn json_token_ok(st: &JsonState, tok: &Bpe, id: i64, left: i64) -> bool` | True if `st` after the bytes of token `id` is still valid and can be completed in `left` more tokens. |
+| `fn generate_json(m: &Llm, c: &mut KvCache, tok: &Bpe, prompt: &tensor<i64, [?]>, max_tokens: i64, object: bool, s: &Sampler, r: &mut Rng) -> tensor<i64, [?]>` | Up to `max_tokens` tokens after `prompt` whose bytes form one JSON text (an object if `object`); the model's vocabulary is `tok`'s. |
+
+## std/http
+
+A small HTTP/1.1 server toolkit over the `tcp_*` builtins: requests, responses, server-sent events.
+
+| Declaration | Description |
+|---|---|
+| `struct HttpRequest { ... }` | A request; `ok` is false if the connection closed or sent something malformed. |
+| `fn bytes_is(t: &tensor<u8, [?]>, s: str) -> bool` | True if bytes `t` are exactly `s`. |
+| `fn ascii_lower(c: u8) -> u8` | Lower-case ASCII of byte `c`. |
+| `fn http_header(h: &tensor<u8, [?]>, end: i64, name: str) -> tensor<u8, [?]>` | The value of header `name` (lower case) in the header block `h[0..end]`, or empty. |
+| `fn ascii_int(t: &tensor<u8, [?]>) -> i64` | The decimal number in `t`, or -1. |
+| `fn http_read(conn: i64, ms: i64, max_body: i64) -> HttpRequest` | Reads one request from `conn`, waiting up to `ms` milliseconds for each part; the body is capped at `max_body` bytes. |
+| `fn http_reason(status: i64, b: &mut Buf)` | The reason phrase of a status code. |
+| `fn http_respond(conn: i64, status: i64, content_type: str, body: &tensor<u8, [?]>) -> bool` | Sends a complete response and closes the connection. |
+| `fn http_sse_start(conn: i64) -> bool` | Starts a server-sent event stream (the response body runs until the connection closes). |
+| `fn http_sse_event(conn: i64, payload: &tensor<u8, [?]>) -> bool` | Sends one event `data: <payload>`. |
+| `fn http_sse_end(conn: i64)` | Ends the stream with `data: [DONE]` and closes the connection. |
+
+## std/openai
+
+An OpenAI-compatible server (completions, chat, streaming, JSON mode) with continuous batching.
+
+| Declaration | Description |
+|---|---|
+| `struct Clients { ... }` | Per-request state of the server; `mode` 0 completion, 1 chat; `serial` numbers the responses over the server's lifetime (`next` is the next one). |
+| `fn utf8_complete(t: &tensor<u8, [?]>, n: i64) -> i64` | The length of `t[0..n]` without a trailing incomplete UTF-8 character. |
+| `fn openai_prompt(tok: &Bpe, body: &tensor<u8, [?]>, chat: bool) -> tensor<i64, [?]>` | The prompt tokens of a request body: `prompt`, or `messages` as `role: content` lines. |
+| `fn openai_head(b: &mut Buf, id: i64, chat: bool, chunk: bool, name: &tensor<u8, [?]>)` | The id, object and model fields every response starts with. |
+| `fn openai_text(b: &mut Buf, chat: bool, chunk: bool, first: bool, text: &tensor<u8, [?]>)` | One choice's text: `"text":...` or `"message"`/`"delta":{...}`. |
+| `fn openai_tail(b: &mut Buf, reason: i64, prompt: i64, made: i64, usage: bool)` | `"finish_reason"` and the closing brackets (and usage for a complete response). |
+| `fn openai_error(conn: i64, status: i64, message: str)` | Sends a JSON error. |
+| `fn openai_accept(tok: &Bpe, conn: i64, name: &tensor<u8, [?]>, b: &mut Batch, cl: &mut Clients) -> i64` | Answers `GET` requests and queues completions; returns 1 if it answered at once. |
+| `fn openai_flush(tok: &Bpe, id: i64, name: &tensor<u8, [?]>, b: &Batch, cl: &mut Clients) -> i64` | Sends what request `id` has produced since the last call; returns 1 when it is finished and answered. |
+| `fn openai_clear(cl: &mut Clients)` | Forgets every request. |
+| `fn openai_serve(m: &Llm, tok: &Bpe, host: str, port: i64, name: str, slots: i64, cap: i64, limit: i64) -> i64` | Serves `m` and `tok` as model `name` on `host`:`port` (0: any free port), with `slots` sequences in the batch and `cap` cache entries each, until `limit` requests have been answered (-1: forever). Prints the address first; returns the count. |
+
+## std/flash
+
+FlashAttention: exact attention in 64 x 64 blocks with an online softmax (no score matrix), grouped-query heads, differentiable.
+
+| Declaration | Description |
+|---|---|
+| `const FLASH_BR: i64 = 64` | constant |
+| `const FLASH_BC: i64 = 64` | constant |
+| `fn flash_end(i: i64, t: i64, s: i64, causal: bool) -> i64` | How many keys (of `s`) query row `i` (of `t`) attends to: all, or with `causal` those up to its own position, the queries being the last `t` of the `s` positions. |
+| `fn flash_probs(sc: &tensor<f32, [?, ?]>, lse: &tensor<f32, [?, ?]>, hh: i64, i0: i64, j0: i64, t: i64, s: i64, causal: bool) -> tensor<f32, [?, ?]>` | The probabilities `exp(scale * q.k - lse)` of query rows `i0..` against keys `j0..j1` (0 where causally masked); `lse` holds the rows' log-sum-exps (`[t, h]`, column `hh`). |
+| `fn flash_fwd(q: &tensor<f32, [?, ?, ?]>, k: &tensor<f32, [?, ?, ?]>, v: &tensor<f32, [?, ?, ?]>, causal: bool, lse: &mut tensor<f32, [?, ?]>) -> tensor<f32, [?, ?, ?]>` | Attention of `q` `[t, h, d]` over `k`, `v` `[s, kh, d]`, also storing each row's log-sum-exp of the scaled scores in `lse` (`[t, h]`, sized by the caller). |
+| `fn flash_grad(q: &tensor<f32, [?, ?, ?]>, k: &tensor<f32, [?, ?, ?]>, v: &tensor<f32, [?, ?, ?]>, causal: bool, g: &tensor<f32, [?, ?, ?]>, dq: &mut tensor<f32, [?, ?, ?]>, dk: &mut tensor<f32, [?, ?, ?]>, dv: &mut tensor<f32, [?, ?, ?]>)` | The backward rule of `flash_attention`: adds the gradients for adjoint `g` of the output to `dq`, `dk` and `dv`, recomputing the scores block by block. |
+| `@grad(flash_grad) fn flash_attention(q: &tensor<f32, [?, ?, ?]>, k: &tensor<f32, [?, ?, ?]>, v: &tensor<f32, [?, ?, ?]>, causal: bool) -> tensor<f32, [?, ?, ?]>` | Exact scaled dot-product attention of `q` `[t, h, d]` over `k`, `v` `[s, kh, d]` (`kh` divides `h`), causal or not, without storing the scores. Differentiable. |
+
+## std/sparse
+
+Sparse CSR matrices: conversion, sparse x dense products, transpose, pruning, differentiable `spmm`.
+
+| Declaration | Description |
+|---|---|
+| `struct Csr { ... }` | A `rows` x `cols` matrix; row `i`'s nonzeros are entries `ptr[i]..ptr[i + 1]` of `idx` (column, increasing) and `val`. |
+| `fn csr_nnz(s: &Csr) -> i64` | The number of stored entries. |
+| `fn csr_from_dense(a: &tensor<f32, [?, ?]>, threshold: f32) -> Csr` | The entries of `a` whose magnitude exceeds `threshold`. |
+| `fn csr_from_coo(rows: i64, cols: i64, r: &tensor<i64, [?]>, c: &tensor<i64, [?]>, v: &tensor<f32, [?]>) -> Csr` | From coordinates (`r[k]`, `c[k]`, `v[k]`) in any order; duplicates are summed. |
+| `fn csr_to_dense(s: &Csr) -> tensor<f32, [?, ?]>` | The dense matrix. |
+| `fn csr_transpose(s: &Csr) -> Csr` | The transpose (also CSR). |
+| `fn spmv(s: &Csr, x: &tensor<f32, [?]>) -> tensor<f32, [?]>` | `s @ x` for a vector `x`. |
+| `fn spmm_grad(s: &Csr, b: &tensor<f32, [?, ?]>, g: &tensor<f32, [?, ?]>, ds: &mut Csr, db: &mut tensor<f32, [?, ?]>)` | The backward rule of `spmm`: `db += transpose(s) @ g`; each stored value's gradient is the dot product of its row of `g` and its column's row of `b`. |
+| `fn spmm_plain(s: &Csr, b: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | `s @ b` without a derivative rule (rows in parallel). |
+| `@grad(spmm_grad) fn spmm(s: &Csr, b: &tensor<f32, [?, ?]>) -> tensor<f32, [?, ?]>` | `s @ b` for a dense `b` `[cols, n]`; differentiable in `b` and in `s.val`. |
+| `fn prune_threshold(w: &tensor<f32, [?, ?]>, sparsity: f32) -> f32` | The magnitude threshold that zeroes the `sparsity` fraction (0..1) of `w`'s entries. |
+| `fn prune(w: &tensor<f32, [?, ?]>, sparsity: f32) -> Csr` | Magnitude pruning: `w` without (about) its `sparsity` fraction of smallest entries. |

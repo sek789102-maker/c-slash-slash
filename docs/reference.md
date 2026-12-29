@@ -124,6 +124,7 @@ declarations; the main file's top-level statements form the program's entry poin
 | Values | `zeros_like(x) clone(x) detach(x) full_like(t, v) reshape(t, d...) numel(x) flatten(x) unflatten(x, v) resize(t, d...)` (tensors and structs) |
 | Model building ([models.md](models.md)) | `einsum("spec", a, ...) take(t, ids) scatter_add(src, ids, n) unfold(x, k, stride, pad) fold(cols, like, k, stride, pad)` |
 | Bytes and files | `bytes(s) read_file(path) write_file(path, data) print_text(data) to_bits(x) from_bits(n)` |
+| Programs and sockets | `arg_count() arg(i) flush() tcp_listen(host, port) tcp_connect(host, port) tcp_port(h) tcp_accept(h, ms) tcp_read(h, max, ms) tcp_write(h, data) tcp_eof(h) tcp_close(h)` |
 | Autodiff ([autodiff.md](autodiff.md)) | `grad(f, x, ...) value_and_grad(f, x, ..., out) hvp(f, x, v, ...) jvp(f, x, v, ...) gradcheck(f, x, ...)` |
 | SIMD | `vload(t, i) vstore(t, i, v) splat(x) hsum(v)` |
 | Atomics | `atomic_load atomic_store atomic_add atomic_sub atomic_cas` |
@@ -152,6 +153,21 @@ builtins:
 
 Index errors (`take index out of range (3 vs 3)`) and size mismatches are runtime errors
 with the source location.
+
+Programs and sockets:
+
+- `arg_count()` and `arg(i)` are the program's arguments, the words after `--` in
+  `c2c run file.c2 -- a b` (or after the executable's name); `arg` of a missing index is
+  `""`. `flush()` writes out what `print` has buffered (for programs that run for long).
+- TCP sockets are small integer handles, numbered the same way compiled and in the
+  interpreter (the lowest free number is reused); -1 is failure. `tcp_listen(host,
+  port)` listens on IPv4 (`"localhost"` is 127.0.0.1; port 0 picks a free one, which
+  `tcp_port(h)` tells). `tcp_accept(h, ms)` waits up to `ms` milliseconds for a
+  connection (0: just checks; -1: forever). `tcp_read(h, max, ms)` returns up to `max`
+  bytes, empty if none arrived in time or the peer closed (then `tcp_eof(h)` is true).
+  `tcp_write(h, data)` sends all of `data`. Broken connections never raise signals. On
+  Windows they use Winsock (`ws2_32` is linked when a program uses them).
+  [`std/http.c2`](stdlib.md#stdhttp) builds an HTTP server on them.
 
 ## Tensor expressions and fusion
 

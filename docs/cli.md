@@ -2,10 +2,10 @@
 
 ```text
 c2c build <file.c2> [-o <output>] [options]   Compile to a native executable
-c2c run   <file.c2> [options]                 Compile and run immediately
+c2c run   <file.c2> [options] [-- args]       Compile and run immediately
 c2c emit  <file.c2> [options]                 Print the generated C++20 (or CUDA) code
 c2c check <file.c2>                           Type-check only (fast, for editors)
-c2c interp <file.c2>                          Run with the built-in interpreter (no C++ compiler)
+c2c interp <file.c2> [-- args]                Run with the built-in interpreter (no C++ compiler)
 c2c fmt   [--check] <files or dirs...>        Format .c2 files in place
 c2c new <dir> [--lib]                         Create a package
 c2c build | run                               Inside a package: build/run its entry point
@@ -13,6 +13,9 @@ c2c fetch                                     Download git dependencies (pinned 
 c2c update                                    Move git dependencies to the newest requested revision
 c2c --help | --version
 ```
+
+Words after `--` are the program's arguments (`arg_count()`, `arg(i)`):
+`c2c run examples/llm_server.c2 -- model.gguf 8080`.
 
 ## Build options
 
@@ -47,6 +50,7 @@ corpus against the compiled programs). Differences:
   (use `mmio_sim`).
 * Runtime errors (division by zero, out-of-bounds index, stack overflow) are always
   checked and reported with the `.c2` location.
+* Output is written as it is printed (so servers and long runs show progress).
 
 ## Formatting
 

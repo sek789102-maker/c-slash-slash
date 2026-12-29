@@ -1,0 +1,11 @@
+// Assigning to a `str` variable (the interpreter treated `str` as a number there).
+// expect: y a
+// expect: b
+var p = "a";
+var q = "x";
+q = "y";
+print(q, p);
+if arg_count() == 0 {
+    p = "b";
+}
+print(p);

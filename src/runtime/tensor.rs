@@ -212,6 +212,39 @@ inline void copy(View<D, R> dst, View<S, R> src) noexcept {
         }
     }
 }
+
+/// A view passed to a `&` / `&mut` tensor parameter: itself when contiguous, otherwise
+/// a contiguous copy (written back at the end of the call for `&mut`).
+template <class T, int R>
+struct Dense {
+    View<T, R> v;
+    View<T, R> back;
+    T* own = nullptr;
+    bool write = false;
+    Dense(View<T, R> src, bool w) noexcept : v(src), back(src), write(w) {
+        if (contiguous(src)) return;
+        i64 total = 1;
+        for (int k = 0; k < R; ++k) total *= src.n[k];
+        own = static_cast<T*>(alloc_bytes((total > 0 ? total : 1) * static_cast<i64>(sizeof(T))));
+        v.d = own;
+        i64 s = 1;
+        for (int k = R - 1; k >= 0; --k) v.s[k] = s, s *= src.n[k];
+        copy(v, src);
+    }
+    Dense(const Dense&) = delete;
+    Dense& operator=(const Dense&) = delete;
+    ~Dense() {
+        if (!own) return;
+        if (write) copy(back, v);
+        free_bytes(own);
+    }
+    operator View<T, R>() const noexcept { return v; }
+};
+
+template <class T, int R>
+inline Dense<T, R> dense(View<T, R> v, bool write) noexcept {
+    return Dense<T, R>(v, write);
+}
 template <class T, int R>
 inline Heap<T, R> to_heap(Heap<T, R>&& h) noexcept { return std::move(h); }
 template <class X>

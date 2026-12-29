@@ -91,6 +91,11 @@ fn mamba_diffusion_ssm_ddim() {
 }
 
 #[test]
+fn tiny_llm_tokenizer_training_gguf_generation() {
+    check("tiny_llm", &[]);
+}
+
+#[test]
 fn gpu_saxpy_emulated() {
     check("gpu_saxpy", &[]);
     check("gpu_saxpy", &["--debug"]);

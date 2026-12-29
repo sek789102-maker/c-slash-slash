@@ -1,0 +1,63 @@
+// std/flash.c2: FlashAttention equals softmax attention (causal or not, grouped-query
+// heads, partial blocks), and its backward rule equals the gradient of attention.
+// expect: forward: true true gqa: true
+// expect: gradients q k v: true true true
+// expect: memory per call: 100 x 4 x 16
+import "std/flash.c2";
+import "std/random.c2";
+
+fn rel(a: &tensor<f32, [?, ?, ?]>, b: &tensor<f32, [?, ?, ?]>) -> f32 {
+    let d = a - b;
+    return sqrt(sum(d * d) / sum(b * b));
+}
+
+fn lf_q(q: tensor<f32, [?, ?, ?]>, k: &tensor<f32, [?, ?, ?]>, v: &tensor<f32, [?, ?, ?]>, w: &tensor<f32, [?, ?, ?]>) -> f32 {
+    return sum(flash_attention(q, k, v, true) * w);
+}
+
+fn la_q(q: tensor<f32, [?, ?, ?]>, k: &tensor<f32, [?, ?, ?]>, v: &tensor<f32, [?, ?, ?]>, w: &tensor<f32, [?, ?, ?]>) -> f32 {
+    return sum(attention(q, k, v, causal_mask(shape(q, 0))) * w);
+}
+
+fn lf_k(k: tensor<f32, [?, ?, ?]>, q: &tensor<f32, [?, ?, ?]>, v: &tensor<f32, [?, ?, ?]>, w: &tensor<f32, [?, ?, ?]>) -> f32 {
+    return sum(flash_attention(q, k, v, true) * w);
+}
+
+fn la_k(k: tensor<f32, [?, ?, ?]>, q: &tensor<f32, [?, ?, ?]>, v: &tensor<f32, [?, ?, ?]>, w: &tensor<f32, [?, ?, ?]>) -> f32 {
+    return sum(attention(q, k, v, causal_mask(shape(q, 0))) * w);
+}
+
+fn lf_v(v: tensor<f32, [?, ?, ?]>, q: &tensor<f32, [?, ?, ?]>, k: &tensor<f32, [?, ?, ?]>, w: &tensor<f32, [?, ?, ?]>) -> f32 {
+    return sum(flash_attention(q, k, v, true) * w);
+}
+
+fn la_v(v: tensor<f32, [?, ?, ?]>, q: &tensor<f32, [?, ?, ?]>, k: &tensor<f32, [?, ?, ?]>, w: &tensor<f32, [?, ?, ?]>) -> f32 {
+    return sum(attention(q, k, v, causal_mask(shape(q, 0))) * w);
+}
+
+var r = rng_new(5);
+let t = 100;
+let q: tensor<f32, [?, ?, ?]> = reshape(randn(r, t * 4, 16, 1.0), t, 4, 16);
+let k: tensor<f32, [?, ?, ?]> = reshape(randn(r, t * 4, 16, 1.0), t, 4, 16);
+let v: tensor<f32, [?, ?, ?]> = reshape(randn(r, t * 4, 16, 1.0), t, 4, 16);
+let w: tensor<f32, [?, ?, ?]> = reshape(randn(r, t * 4, 16, 1.0), t, 4, 16);
+var none: tensor<f32, [?, ?]> = zeros(t, t);
+let causal = rel(flash_attention(q, k, v, true), attention(q, k, v, causal_mask(t))) < 0.000001;
+let full = rel(flash_attention(q, k, v, false), attention(q, k, v, none)) < 0.000001;
+// Grouped-query: 2 key/value heads shared by pairs of query heads.
+let k2: tensor<f32, [?, ?, ?]> = clone(k[.., 0..2, ..]);
+let v2: tensor<f32, [?, ?, ?]> = clone(v[.., 0..2, ..]);
+var kr: tensor<f32, [?, ?, ?]> = zeros(t, 4, 16);
+var vr: tensor<f32, [?, ?, ?]> = zeros(t, 4, 16);
+for hh in 0..4 {
+    kr[.., hh, ..] = k2[.., hh / 2, ..];
+    vr[.., hh, ..] = v2[.., hh / 2, ..];
+}
+let gqa = rel(flash_attention(q, k2, v2, true), attention(q, kr, vr, causal_mask(t))) < 0.000001;
+print("forward:", causal, full, "gqa:", gqa);
+let gq = rel(grad(lf_q, q, k, v, w), grad(la_q, q, k, v, w)) < 0.00001;
+let gk = rel(grad(lf_k, k, q, v, w), grad(la_k, k, q, v, w)) < 0.00001;
+let gv = rel(grad(lf_v, v, q, k, w), grad(la_v, v, q, k, w)) < 0.00001;
+print("gradients q k v:", gq, gk, gv);
+let o = flash_attention(q, k, v, true);
+print("memory per call:", shape(o, 0), "x", shape(o, 1), "x", shape(o, 2));

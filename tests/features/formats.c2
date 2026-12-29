@@ -1,0 +1,115 @@
+// std/gguf, std/ggml and std/safetensors against files written by the reference libraries
+// (gguf-py, safetensors; scripts/gen_reference_files.py): metadata of every type, all 12
+// decoders and 6 encoders bit for bit, quantized matmul, and files written here read back.
+// expect: true 3 36 7 -5000000000 0.5 0.125 1 -3 65000 42
+// expect: tiny "test" / c2test <s> he llo é
+// expect: -2.25 2 512 12
+// expect: decode F16 BF16 0 0
+// expect: decode Q4_0 Q4_1 Q5_0 Q5_1 Q8_0 0 0 0 0 0
+// expect: decode Q4_K Q5_K Q6_K TQ1_0 TQ2_0 0 0 0 0 0
+// expect: encode Q8_0 Q4_0 TQ1_0 TQ2_0 F16 BF16 0 0 0 0 0 0
+// expect: 1 512 288 true
+// expect: true
+// expect: true 7 4 true true
+// expect: true 5 2 4 0.8134692 -0.5341444 0.6967557
+// expect: 0.5 -2.25 0.33325195 -128.0 127.0 -9.0 0.001 0
+// expect: hi
+// expect: 1.0 -0.099609375 2.990763e+38 false
+// expect: true
+// expect: true true true
+// expect: layer.w c2
+import "std/gguf.c2";
+import "std/safetensors.c2";
+
+/// Elements where std/ggml's decoding of `q` differs from the reference dequantization `f`.
+fn decode_mismatches(g: &Gguf, q: str, f: str) -> i64 {
+    let got = gguf_f32(g, q);
+    let want = gguf_f32(g, f);
+    var bad: i64 = 0;
+    if shape(got, 0) != shape(want, 0) || shape(got, 0) == 0 {
+        return -1;
+    }
+    for i in 0..shape(want, 0) {
+        if abs(got[i] - want[i]) > 0.000001 * max(abs(want[i]), 1.0) {
+            bad += 1;
+        }
+    }
+    return bad;
+}
+
+/// Bytes where std/ggml's encoding of `src` differs from the reference encoder's `enc`.
+fn encode_mismatches(g: &Gguf, src: str, enc: str) -> i64 {
+    let x = gguf_f32(g, src);
+    let i = gguf_tensor(g, enc);
+    var w = buf_new();
+    ggml_encode(w, x, 0, shape(x, 0), gguf_kind(g, i));
+    let at = gguf_offset(g, i);
+    var bad: i64 = 0;
+    if w.len != ggml_bytes(gguf_kind(g, i), gguf_numel(g, i)) {
+        return -1;
+    }
+    for k in 0..w.len {
+        if w.data[k] != g.data[at + k] {
+            bad += 1;
+        }
+    }
+    return bad;
+}
+
+let g = gguf_open("tests/data/reference.gguf");
+print(g.ok, g.version, gguf_tensor_count(g), gguf_int(g, "c2.u32", 0), gguf_int(g, "c2.i64", 0), gguf_float(g, "c2.f32", 0.0), gguf_float(g, "c2.f64", 0.0), gguf_int(g, "c2.flag", 0), gguf_int(g, "c2.i8", 0), gguf_int(g, "c2.u16", 0), gguf_int(g, "absent", 42));
+print_text(gguf_str(g, "c2.text"));
+print_text(bytes(" / "));
+print_text(gguf_str(g, "general.architecture"));
+let toks = gguf_arr_offsets(g, "tokenizer.ggml.tokens");
+for i in 0..shape(toks, 0) {
+    print_text(bytes(" "));
+    print_text(gguf_string_at(g, toks[i]));
+}
+print("");
+print(gguf_arr_f32(g, "tokenizer.ggml.scores")[2], gguf_rank(g, gguf_tensor(g, "q.12")), gguf_dim(g, gguf_tensor(g, "q.12"), 1), gguf_kind(g, gguf_tensor(g, "q.12")));
+print("decode F16 BF16", decode_mismatches(g, "q.1", "f.1"), decode_mismatches(g, "q.30", "f.30"));
+print("decode Q4_0 Q4_1 Q5_0 Q5_1 Q8_0", decode_mismatches(g, "q.2", "f.2"), decode_mismatches(g, "q.3", "f.3"), decode_mismatches(g, "q.6", "f.6"), decode_mismatches(g, "q.7", "f.7"), decode_mismatches(g, "q.8", "f.8"));
+print("decode Q4_K Q5_K Q6_K TQ1_0 TQ2_0", decode_mismatches(g, "q.12", "f.12"), decode_mismatches(g, "q.13", "f.13"), decode_mismatches(g, "q.14", "f.14"), decode_mismatches(g, "q.34", "f.34"), decode_mismatches(g, "q.35", "f.35"));
+print("encode Q8_0 Q4_0 TQ1_0 TQ2_0 F16 BF16", encode_mismatches(g, "src.8", "enc.8"), encode_mismatches(g, "src.2", "enc.2"), encode_mismatches(g, "src.34", "enc.34"), encode_mismatches(g, "src.35", "enc.35"), encode_mismatches(g, "src.1", "enc.1"), encode_mismatches(g, "src.30", "enc.30"));
+
+// A quantized matrix multiplies like its decoded form.
+let x = gguf_matrix(g, "f.12");
+let wq = gguf_qmatrix(g, "q.12");
+let a = reshape(clone(x[.., 0..256]), 2, 128);
+let y = qmatmul(a, qmatrix(reshape(gguf_f32(g, "src.8"), 4, 128), GGML_Q8_0));
+let y_ref = einsum("tc,rc->tr", a, qdequant(qmatrix(reshape(gguf_f32(g, "src.8"), 4, 128), GGML_Q8_0)));
+print(wq.rows, wq.cols, shape(wq.data, 0), abs(y[1, 3] - y_ref[1, 3]) < 0.0001);
+
+// Written files read back.
+var w = gguf_writer();
+gguf_add_str(w, "general.architecture", "c2");
+gguf_add_u32(w, "c2.n", 7);
+gguf_add_matrix(w, "w8", reshape(gguf_f32(g, "src.8"), 4, 128), GGML_Q8_0);
+gguf_add_vector(w, "v", gguf_f32(g, "f.1"));
+print(gguf_save(w, "target/formats-test.gguf"));
+let back = gguf_open("target/formats-test.gguf");
+print(back.ok, gguf_int(back, "c2.n", 0), gguf_dim(back, gguf_tensor(back, "w8"), 0), encode_mismatches(back, "w8", "w8") == 0, gguf_f32(back, "v")[5] == gguf_f32(g, "f.1")[5]);
+
+let f = st_open("tests/data/reference.safetensors");
+let m = st_matrix(f, "w");
+let h = st_f32(f, "h");
+let v8 = st_f32(f, "i8");
+let v64 = st_f32(f, "i64");
+print(f.ok, st_count(f), st_rank(f, "w"), st_dim(f, "w", 1), m[0, 0], m[0, 1], m[2, 3]);
+print(h[0], h[1], h[2], v8[0], v8[2], v64[1], st_f32(f, "d")[0], shape(st_f32(f, "missing"), 0));
+print_text(st_meta(f, "note"));
+print("");
+let b = st_f32(st_open("tests/data/bf16.safetensors"), "b");
+print(b[0], b[1], b[2], st_open("tests/data/none.safetensors").ok);
+var sw = st_writer();
+st_add_meta(sw, "source", "c2");
+st_add_matrix(sw, "layer.w", m);
+st_add_vector(sw, "layer.b", h);
+print(st_save(sw, "target/formats-test.safetensors"));
+let sb = st_open("target/formats-test.safetensors");
+print(sb.ok, st_matrix(sb, "layer.w")[2, 3] == m[2, 3], st_f32(sb, "layer.b")[2] == h[2]);
+print_text(st_name(sb, 0));
+print_text(bytes(" "));
+print_text(st_meta(sb, "source"));
+print("");

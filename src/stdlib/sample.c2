@@ -1,0 +1,222 @@
+// std/sample.c2 — choosing tokens: greedy, temperature, top-k, top-p (nucleus, Holtzman
+// et al., 2019), generation with a KV cache, and speculative decoding (Leviathan et al.,
+// 2023; Chen et al., 2023): a small draft model proposes `k` tokens, the target checks
+// them in one batched pass. Greedy speculative decoding gives exactly the target's
+// greedy tokens; with sampling, rejection sampling keeps the target's distribution.
+
+import "std/llm.c2";
+import "std/stats.c2";
+
+/// How tokens are drawn: `temp` 0 is greedy; `top_k` 0 and `top_p` 1 keep every token.
+struct Sampler {
+    temp: f32,
+    top_k: i64,
+    top_p: f32,
+}
+
+/// Always the most likely token.
+fn greedy() -> Sampler {
+    return Sampler { temp: 0.0, top_k: 0, top_p: 1.0 };
+}
+
+/// Indices of `x` from the largest value to the smallest (stable merge sort).
+fn argsort_desc(x: &tensor<f32, [?]>) -> tensor<i64, [?]> {
+    let n = shape(x, 0);
+    var a: tensor<i64, [?]> = zeros(n);
+    var b: tensor<i64, [?]> = zeros(n);
+    for i in 0..n {
+        a[i] = i;
+    }
+    var w: i64 = 1;
+    while w < n {
+        var lo: i64 = 0;
+        while lo < n {
+            let mid = min(lo + w, n);
+            let hi = min(lo + 2 * w, n);
+            var i = lo;
+            var j = mid;
+            for k in lo..hi {
+                if j >= hi || (i < mid && x[a[i]] >= x[a[j]]) {
+                    b[k] = a[i];
+                    i += 1;
+                } else {
+                    b[k] = a[j];
+                    j += 1;
+                }
+            }
+            lo = hi;
+        }
+        a = clone(b);
+        w = w * 2;
+    }
+    return a;
+}
+
+/// The distribution `s` draws from, given logits `x`.
+fn token_probs(x: &tensor<f32, [?]>, s: &Sampler) -> tensor<f32, [?]> {
+    let v = shape(x, 0);
+    var p: tensor<f32, [?]> = zeros(v);
+    if s.temp <= 0.0 {
+        p[argmax(x)] = 1.0;
+        return p;
+    }
+    let e = softmax(x / s.temp);
+    if (s.top_k <= 0 || s.top_k >= v) && s.top_p >= 1.0 {
+        return e;
+    }
+    let order = argsort_desc(e);
+    var keep = v;
+    if s.top_k > 0 && s.top_k < v {
+        keep = s.top_k;
+    }
+    var mass: f32 = 0.0;
+    for i in 0..keep {
+        mass += e[order[i]];
+        if mass >= s.top_p {
+            keep = i + 1;
+            break;
+        }
+    }
+    var total: f32 = 0.0;
+    for i in 0..keep {
+        p[order[i]] = e[order[i]];
+        total += e[order[i]];
+    }
+    return p / total;
+}
+
+/// A token drawn from distribution `p`.
+fn draw(r: &mut Rng, p: &tensor<f32, [?]>) -> i64 {
+    let u = rng_f64(r);
+    var acc: f64 = 0.0;
+    var last: i64 = 0;
+    for i in 0..shape(p, 0) {
+        if p[i] > 0.0 {
+            acc += p[i] as f64;
+            last = i;
+            if u < acc {
+                return i;
+            }
+        }
+    }
+    return last;
+}
+
+/// The next token after logits `x` (greedy draws use no randomness).
+fn pick(x: &tensor<f32, [?]>, s: &Sampler, r: &mut Rng) -> i64 {
+    if s.temp <= 0.0 {
+        return argmax(x);
+    }
+    return draw(r, token_probs(x, s));
+}
+
+/// `n` tokens generated after `prompt` in cache slot 0.
+fn generate(m: &Llm, c: &mut KvCache, prompt: &tensor<i64, [?]>, n: i64, s: &Sampler, r: &mut Rng) -> tensor<i64, [?]> {
+    var out: tensor<i64, [?]> = zeros(n);
+    let first = llm_forward(m, c, prompt);
+    var row: tensor<f32, [?]> = zeros(m.vocab);
+    row = first[shape(first, 0) - 1, ..];
+    for i in 0..n {
+        out[i] = pick(row, s, r);
+        if i + 1 < n {
+            var next: tensor<i64, [?]> = zeros(1);
+            next[0] = out[i];
+            let lg = llm_forward(m, c, next);
+            row = lg[0, ..];
+        }
+    }
+    return out;
+}
+
+/// Generated tokens and how the draft fared.
+struct Speculation {
+    tokens: tensor<i64, [?]>,
+    drafted: i64,
+    accepted: i64,
+    target_passes: i64,
+}
+
+/// Generates `n` tokens after `prompt` with `target` (cache `tc`), `draft` (cache `dc`)
+/// proposing `k` at a time. Greedy `s` gives exactly `generate`'s greedy tokens.
+fn speculate(target: &Llm, tc: &mut KvCache, draft: &Llm, dc: &mut KvCache, prompt: &tensor<i64, [?]>, n: i64, k: i64, s: &Sampler, r: &mut Rng) -> Speculation {
+    var out: tensor<i64, [?]> = zeros(n + k + 1);
+    let tl = llm_forward(target, tc, prompt);
+    out[0] = pick(tl[shape(tl, 0) - 1, ..], s, r);
+    let warm = llm_forward(draft, dc, prompt);
+    var row: tensor<f32, [?]> = zeros(target.vocab);
+    var got: i64 = 1;
+    var drafted: i64 = 0;
+    var accepted: i64 = 0;
+    var passes: i64 = 1;
+    // Tokens the draft has not seen yet: the last accepted one (and the one before it
+    // when the whole proposal was accepted).
+    var pend: tensor<i64, [?]> = zeros(1);
+    pend[0] = out[0];
+    while got < n {
+        // Draft k tokens, keeping their distributions.
+        var props: tensor<i64, [?]> = zeros(k + 1);
+        var q: tensor<f32, [?, ?]> = zeros(k, target.vocab);
+        props[0] = out[got - 1];
+        let dbase = dc.len[0];
+        let dl = llm_forward(draft, dc, pend);
+        row = dl[shape(pend, 0) - 1, ..];
+        for i in 0..k {
+            q[i, ..] = token_probs(row, s);
+            if s.temp <= 0.0 {
+                props[i + 1] = argmax(q[i, ..]);
+            } else {
+                props[i + 1] = draw(r, q[i, ..]);
+            }
+            if i + 1 < k {
+                var one: tensor<i64, [?]> = zeros(1);
+                one[0] = props[i + 1];
+                let ol = llm_forward(draft, dc, one);
+                row = ol[0, ..];
+            }
+        }
+        // The target scores the last token and all proposals at once.
+        let tbase = tc.len[0];
+        let lg = llm_forward(target, tc, props);
+        passes += 1;
+        drafted += k;
+        var j: i64 = 0;
+        var next: i64 = -1;
+        while j < k && next < 0 {
+            let p = token_probs(lg[j, ..], s);
+            let d = props[j + 1];
+            if s.temp <= 0.0 {
+                if argmax(p) == d {
+                    j += 1;
+                } else {
+                    next = argmax(p);
+                }
+            } else if rng_f64(r) < (p[d] / q[j, d]) as f64 {
+                j += 1;
+            } else {
+                // Resample from the part of p that q under-covers.
+                let rest = relu(p - q[j, ..]);
+                next = draw(r, rest / sum(rest));
+            }
+        }
+        if next < 0 {
+            next = pick(lg[k, ..], s, r);
+        }
+        accepted += j;
+        for i in 0..j {
+            out[got + i] = props[i + 1];
+        }
+        out[got + j] = next;
+        got += j + 1;
+        kv_truncate(tc, 0, tbase + 1 + j);
+        if j == k {
+            resize(pend, 2);
+            pend[0] = props[k];
+            pend[1] = next;
+        } else {
+            kv_truncate(dc, 0, dbase + shape(pend, 0) + j);
+            resize(pend, 1);
+            pend[0] = next;
+        }
+    }
+    return Speculation { tokens: clone(out[0..n]), drafted: drafted, accepted: accepted, target_passes: passes };
+}

@@ -1,0 +1,49 @@
+// std/quant.c2: int8 W8A8 matmul on the integer GEMM, BitNet b1.58 ternary weights (int8 GEMM
+// equals the fake-quantized bitlinear forward), straight-through gradients, TQ1_0 packing.
+// expect: int8 relative error < 1%: true dequant close: true
+// expect: ternary == bitlinear forward: true values -1/0/1: true true true true
+// expect: straight-through grads: true true
+// expect: TQ1_0: 8 256 432 bytes for 2048 weights; exact: true
+import "std/quant.c2";
+import "std/random.c2";
+fn loss(w: tensor<f32, [?, ?]>, x: &tensor<f32, [?, ?]>, c: &tensor<f32, [?, ?]>) -> f32 {
+    return sum(bitlinear(x, w) * c);
+}
+fn loss_x(x: tensor<f32, [?, ?]>, w: &tensor<f32, [?, ?]>, c: &tensor<f32, [?, ?]>) -> f32 {
+    return sum(bitlinear(x, w) * c);
+}
+var r = rng_new(3);
+let x = randn(r, 5, 256, 1.0);
+let w = randn(r, 256, 8, 0.1);
+let exact = x @ w;
+let q8 = int8_weight(w);
+let y8 = int8_matmul(x, q8);
+let e8 = sqrt(sum((y8 - exact) * (y8 - exact)) / sum(exact * exact));
+print("int8 relative error < 1%:", e8 < 0.01, "dequant close:", abs(int8_dequant(q8)[3, 2] - w[3, 2]) < 0.001);
+let t = ternary(w);
+let yt = ternary_matmul(x, t);
+let yb = bitlinear(x, w);
+var worst: f32 = 0.0;
+for i in 0..5 {
+    for j in 0..8 {
+        worst = max(worst, abs(yt[i, j] - yb[i, j]) / max(abs(yb[i, j]), 1.0));
+    }
+}
+var counts: tensor<i64, [3]> = [0, 0, 0];
+for i in 0..256 {
+    for j in 0..8 {
+        counts[t.q[i, j] as i64 + 1] += 1;
+    }
+}
+print("ternary == bitlinear forward:", worst < 0.00001, "values -1/0/1:", counts[0] + counts[1] + counts[2] == 2048, counts[0] > 300, counts[1] > 300, counts[2] > 300);
+let c = randn(r, 5, 8, 1.0);
+let gw = grad(loss, w, x, c);
+let gx = grad(loss_x, x, w, c);
+let s = reshape(row_absmax(x) / 127.0 + 0.00000001, 5, 1);
+let xq = round(x / s) * s;
+let gw_ref = transpose(xq) @ c;
+let gx_ref = c @ transpose(ternary_dequant(t));
+print("straight-through grads:", abs(gw[7, 3] - gw_ref[7, 3]) < 0.0001, abs(gx[2, 100] - gx_ref[2, 100]) < 0.0001);
+let tq = ternary_qmatrix(t);
+let back = qdequant(tq);
+print("TQ1_0:", tq.rows, tq.cols, shape(tq.data, 0), "bytes for", numel(w), "weights; exact:", back[3, 100] == ternary_dequant(t)[100, 3] && back[7, 255] == ternary_dequant(t)[255, 7]);

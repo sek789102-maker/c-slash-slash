@@ -1,0 +1,62 @@
+// std/binary.c2 and std/json.c2: decimal and little-endian writing and reading, searching,
+// JSON lookup, decoding (escapes, surrogate pairs), escaping, and rejecting invalid JSON.
+// expect: x=-9223372036854775808 0 1234567 -3.142 2.00 1
+// expect: 18 4294967295 1311768467463790320 1311768467463790320 -1.5 0.3330078 13652
+// expect: 6 -1 true true
+// expect: true
+// expect: 1 16 0.75 -0.0015
+// expect: false -1 7
+// expect: hi "you"
+// expect: é😀
+// expect: 15
+// expect: "hi \"you\"\né😀"
+// expect: true
+// expect: false false false false false true true
+import "std/json.c2";
+var b = buf_new();
+buf_str(b, "x=");
+buf_int(b, -9223372036854775807 - 1);
+buf_byte(b, 32);
+buf_int(b, 0);
+buf_byte(b, 32);
+buf_int(b, 1234567);
+buf_byte(b, 32);
+buf_fixed(b, -3.14159, 3);
+buf_byte(b, 32);
+buf_fixed(b, 2.0005, 2);
+buf_byte(b, 32);
+buf_fixed(b, 0.5, 0);
+buf_byte(b, 10);
+print_text(buf_bytes(b));
+var w = buf_new();
+buf_u32(w, 4294967295 as u32);
+buf_u64(w, 1311768467463790320 as u64);
+buf_f32(w, -1.5);
+buf_f16(w, 0.333);
+let d = buf_bytes(w);
+print(shape(d, 0), le_u32(d, 0), le_u64(d, 4), le_i64(d, 4), le_f32(d, 12), le_f16(d, 16), le_u16(d, 16));
+let s = bytes("hello world");
+print(bytes_find(s, "wor", 0), bytes_find(s, "xyz", 0), bytes_at(s, 6, "world"), bytes_eq(s, 0, 5, bytes("hello")));
+let doc = bytes("{\"model\": \"tiny\", \"messages\": [{\"role\": \"user\", \"content\": \"hi \\\"you\\\"\\n\\u00e9\\ud83d\\ude00\"}], \"max_tokens\": 16, \"temperature\": 0.75, \"stream\": false, \"e\": -1.5e-3, \"n\": null}");
+print(json_valid(doc));
+let msgs = json_get(doc, 0, "messages");
+print(json_len(doc, msgs), json_int(doc, json_get(doc, 0, "max_tokens"), 0), json_num(doc, json_get(doc, 0, "temperature")), json_num(doc, json_get(doc, 0, "e")));
+print(json_bool(doc, json_get(doc, 0, "stream"), true), json_get(doc, 0, "absent"), json_int(doc, json_get(doc, 0, "absent"), 7));
+let m0 = json_item(doc, msgs, 0);
+let c = json_str(doc, json_get(doc, m0, "content"));
+print_text(c);
+print("");
+print(shape(c, 0));
+var jb = buf_new();
+buf_json(jb, c);
+print_text(buf_bytes(jb));
+print("");
+print(json_valid(buf_bytes(jb)));
+let bad1 = bytes("{\"a\": 1,}");
+let bad2 = bytes("[1, 2");
+let bad3 = bytes("01");
+let bad4 = bytes("\"x");
+let bad5 = bytes("{\"a\" 1}");
+let ok1 = bytes(" [ ] ");
+let ok2 = bytes("[-0.0e+5, true, {\"k\": [null, {}]}]");
+print(json_valid(bad1), json_valid(bad2), json_valid(bad3), json_valid(bad4), json_valid(bad5), json_valid(ok1), json_valid(ok2));

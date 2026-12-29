@@ -1,0 +1,185 @@
+// std/flash.c2 — FlashAttention (Dao et al., 2022; FlashAttention-2, 2023) on the CPU:
+// exact softmax attention computed in blocks of 64 queries x 64 keys with an online
+// softmax, so the `[t, s]` score matrix is never stored: memory is O(t * d) instead of
+// O(h * t * s). Each block is two small GEMMs; blocks run in parallel. The backward
+// pass recomputes the scores from the saved row log-sum-exps, as in the paper.
+// Grouped-query attention: `k` and `v` may have fewer heads than `q` (a divisor of it).
+
+import "std/layers.c2";
+
+const FLASH_BR: i64 = 64;
+const FLASH_BC: i64 = 64;
+
+/// How many keys (of `s`) query row `i` (of `t`) attends to: all, or with `causal` those
+/// up to its own position, the queries being the last `t` of the `s` positions.
+fn flash_end(i: i64, t: i64, s: i64, causal: bool) -> i64 {
+    if causal {
+        return max(min(i + s - t + 1, s), 0);
+    }
+    return s;
+}
+
+/// The probabilities `exp(scale * q.k - lse)` of query rows `i0..` against keys `j0..j1`
+/// (0 where causally masked); `lse` holds the rows' log-sum-exps (`[t, h]`, column `hh`).
+fn flash_probs(sc: &tensor<f32, [?, ?]>, lse: &tensor<f32, [?, ?]>, hh: i64, i0: i64, j0: i64, t: i64, s: i64, causal: bool) -> tensor<f32, [?, ?]> {
+    var p: tensor<f32, [?, ?]> = zeros(shape(sc, 0), shape(sc, 1));
+    for r in 0..shape(sc, 0) {
+        let e = min(flash_end(i0 + r, t, s, causal) - j0, shape(sc, 1));
+        for j in 0..e {
+            p[r, j] = exp(sc[r, j] - lse[i0 + r, hh]);
+        }
+    }
+    return p;
+}
+
+/// Attention of `q` `[t, h, d]` over `k`, `v` `[s, kh, d]`, also storing each row's
+/// log-sum-exp of the scaled scores in `lse` (`[t, h]`, sized by the caller).
+fn flash_fwd(q: &tensor<f32, [?, ?, ?]>, k: &tensor<f32, [?, ?, ?]>, v: &tensor<f32, [?, ?, ?]>, causal: bool, lse: &mut tensor<f32, [?, ?]>) -> tensor<f32, [?, ?, ?]> {
+    let t = shape(q, 0);
+    let h = shape(q, 1);
+    let d = shape(q, 2);
+    let s = shape(k, 0);
+    let group = h / shape(k, 1);
+    let scale = 1.0 / sqrt(d as f32);
+    let nqb = (t + FLASH_BR - 1) / FLASH_BR;
+    var out: tensor<f32, [?, ?, ?]> = zeros(t, h, d);
+    parallel for job in 0..h * nqb {
+        let hh = job / nqb;
+        let i0 = (job % nqb) * FLASH_BR;
+        let br = min(FLASH_BR, t - i0);
+        let kh = hh / group;
+        var m: tensor<f32, [?]> = zeros(br);
+        var l: tensor<f32, [?]> = zeros(br);
+        var o: tensor<f32, [?, ?]> = zeros(br, d);
+        for r in 0..br {
+            m[r] = -1000000000000000000000000000000.0;
+        }
+        let end = flash_end(i0 + br - 1, t, s, causal);
+        var j0: i64 = 0;
+        while j0 < end {
+            let j1 = min(j0 + FLASH_BC, end);
+            let sc = (q[i0..i0 + br, hh, ..] @ transpose(k[j0..j1, kh, ..])) * scale;
+            var p: tensor<f32, [?, ?]> = zeros(br, j1 - j0);
+            for r in 0..br {
+                let e = min(flash_end(i0 + r, t, s, causal), j1);
+                var bm = m[r];
+                for j in j0..e {
+                    bm = max(bm, sc[r, j - j0]);
+                }
+                let alpha = exp(m[r] - bm);
+                var rowsum: f32 = 0.0;
+                for j in j0..e {
+                    let pv = exp(sc[r, j - j0] - bm);
+                    p[r, j - j0] = pv;
+                    rowsum += pv;
+                }
+                l[r] = l[r] * alpha + rowsum;
+                m[r] = bm;
+                for c in 0..d {
+                    o[r, c] = o[r, c] * alpha;
+                }
+            }
+            o += p @ v[j0..j1, kh, ..];
+            j0 = j1;
+        }
+        for r in 0..br {
+            if l[r] > 0.0 {
+                lse[i0 + r, hh] = m[r] + log(l[r]);
+                for c in 0..d {
+                    out[i0 + r, hh, c] = o[r, c] / l[r];
+                }
+            } else {
+                lse[i0 + r, hh] = 1000000000000000000000000000000.0;
+            }
+        }
+    }
+    return out;
+}
+
+/// The backward rule of `flash_attention`: adds the gradients for adjoint `g` of the
+/// output to `dq`, `dk` and `dv`, recomputing the scores block by block.
+fn flash_grad(q: &tensor<f32, [?, ?, ?]>, k: &tensor<f32, [?, ?, ?]>, v: &tensor<f32, [?, ?, ?]>, causal: bool, g: &tensor<f32, [?, ?, ?]>, dq: &mut tensor<f32, [?, ?, ?]>, dk: &mut tensor<f32, [?, ?, ?]>, dv: &mut tensor<f32, [?, ?, ?]>) {
+    let t = shape(q, 0);
+    let h = shape(q, 1);
+    let d = shape(q, 2);
+    let s = shape(k, 0);
+    let kvh = shape(k, 1);
+    let group = h / kvh;
+    let scale = 1.0 / sqrt(d as f32);
+    var lse: tensor<f32, [?, ?]> = zeros(t, h);
+    let out = flash_fwd(q, k, v, causal, lse);
+    let dd = sum(g * out, 2);
+    // dQ: one job per (head, query block).
+    let nqb = (t + FLASH_BR - 1) / FLASH_BR;
+    parallel for job in 0..h * nqb {
+        let hh = job / nqb;
+        let i0 = (job % nqb) * FLASH_BR;
+        let br = min(FLASH_BR, t - i0);
+        let kh = hh / group;
+        var dqb: tensor<f32, [?, ?]> = zeros(br, d);
+        let end = flash_end(i0 + br - 1, t, s, causal);
+        var j0: i64 = 0;
+        while j0 < end {
+            let j1 = min(j0 + FLASH_BC, end);
+            let sc = (q[i0..i0 + br, hh, ..] @ transpose(k[j0..j1, kh, ..])) * scale;
+            let p = flash_probs(sc, lse, hh, i0, j0, t, s, causal);
+            let dp = g[i0..i0 + br, hh, ..] @ transpose(v[j0..j1, kh, ..]);
+            var ds: tensor<f32, [?, ?]> = zeros(br, j1 - j0);
+            for r in 0..br {
+                for j in 0..j1 - j0 {
+                    ds[r, j] = p[r, j] * (dp[r, j] - dd[i0 + r, hh]);
+                }
+            }
+            dqb += (ds @ k[j0..j1, kh, ..]) * scale;
+            j0 = j1;
+        }
+        for r in 0..br {
+            for c in 0..d {
+                dq[i0 + r, hh, c] += dqb[r, c];
+            }
+        }
+    }
+    // dK, dV: one job per (key/value head, key block), over the query heads sharing it.
+    let nkb = (s + FLASH_BC - 1) / FLASH_BC;
+    parallel for job in 0..kvh * nkb {
+        let kh = job / nkb;
+        let j0 = (job % nkb) * FLASH_BC;
+        let bc = min(FLASH_BC, s - j0);
+        var dkb: tensor<f32, [?, ?]> = zeros(bc, d);
+        var dvb: tensor<f32, [?, ?]> = zeros(bc, d);
+        for hh in kh * group..(kh + 1) * group {
+            var i0: i64 = 0;
+            if causal {
+                i0 = max(j0 - (s - t), 0) / FLASH_BR * FLASH_BR;
+            }
+            while i0 < t {
+                let br = min(FLASH_BR, t - i0);
+                let sc = (q[i0..i0 + br, hh, ..] @ transpose(k[j0..j0 + bc, kh, ..])) * scale;
+                let p = flash_probs(sc, lse, hh, i0, j0, t, s, causal);
+                dvb += transpose(p) @ g[i0..i0 + br, hh, ..];
+                let dp = g[i0..i0 + br, hh, ..] @ transpose(v[j0..j0 + bc, kh, ..]);
+                var ds: tensor<f32, [?, ?]> = zeros(br, bc);
+                for r in 0..br {
+                    for j in 0..bc {
+                        ds[r, j] = p[r, j] * (dp[r, j] - dd[i0 + r, hh]);
+                    }
+                }
+                dkb += (transpose(ds) @ q[i0..i0 + br, hh, ..]) * scale;
+                i0 += br;
+            }
+        }
+        for j in 0..bc {
+            for c in 0..d {
+                dk[j0 + j, kh, c] += dkb[j, c];
+                dv[j0 + j, kh, c] += dvb[j, c];
+            }
+        }
+    }
+}
+
+/// Exact scaled dot-product attention of `q` `[t, h, d]` over `k`, `v` `[s, kh, d]`
+/// (`kh` divides `h`), causal or not, without storing the scores. Differentiable.
+@grad(flash_grad) fn flash_attention(q: &tensor<f32, [?, ?, ?]>, k: &tensor<f32, [?, ?, ?]>, v: &tensor<f32, [?, ?, ?]>, causal: bool) -> tensor<f32, [?, ?, ?]> {
+    var lse: tensor<f32, [?, ?]> = zeros(shape(q, 0), shape(q, 1));
+    return flash_fwd(q, k, v, causal, lse);
+}

@@ -1,0 +1,192 @@
+// std/pretok.c2 — the pre-tokenizers of byte-level BPE: text is first split into
+// pieces that merges never cross, with the regular expressions of GPT-2 and of Llama 3
+// (`tokenizer.ggml.pre` "gpt2" and "llama-bpe"), over Unicode letters, numbers and
+// white space (std/unicode.c2). Bytes that are not valid UTF-8 count as single
+// characters of the "other" class.
+
+import "std/unicode.c2";
+
+/// Pre-tokenizer of GPT-2.
+const PRE_GPT2: i64 = 1;
+/// Pre-tokenizer of Llama 3.
+const PRE_LLAMA3: i64 = 2;
+
+/// The length of the UTF-8 character at byte `i` (1 for a byte that does not start one).
+fn utf8_len_at(t: &tensor<u8, [?]>, i: i64) -> i64 {
+    let c = t[i];
+    var len: i64 = 1;
+    if c >= 240 && c < 248 {
+        len = 4;
+    } else if c >= 224 {
+        len = 3;
+    } else if c >= 192 {
+        len = 2;
+    }
+    if c >= 248 || i + len > shape(t, 0) {
+        return 1;
+    }
+    for k in 1..len {
+        if t[i + k] < 128 || t[i + k] >= 192 {
+            return 1;
+        }
+    }
+    return len;
+}
+
+/// The class of the character at byte `i`: 0 other, 1 letter, 2 number, 3 white space.
+fn pre_class(u: &tensor<i64, [?, ?]>, t: &tensor<u8, [?]>, i: i64) -> i64 {
+    let c = t[i] as i64;
+    if c < 128 {
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
+            return 1;
+        }
+        if c >= 48 && c <= 57 {
+            return 2;
+        }
+        if c == 32 || (c >= 9 && c <= 13) {
+            return 3;
+        }
+        return 0;
+    }
+    let len = utf8_len_at(t, i);
+    if len == 1 {
+        return 0;
+    }
+    var cp = c % 32;
+    if len == 3 {
+        cp = c % 16;
+    } else if len == 4 {
+        cp = c % 8;
+    }
+    for k in 1..len {
+        cp = cp * 64 + (t[i + k] as i64) % 64;
+    }
+    return unicode_class(u, cp);
+}
+
+/// The length of the contraction (`'s 't 're 've 'm 'll 'd`) at `i`, or 0;
+/// `fold` ignores case.
+fn pre_contraction(t: &tensor<u8, [?]>, i: i64, fold: bool) -> i64 {
+    let n = shape(t, 0);
+    if t[i] != 39 || i + 1 >= n {
+        return 0;
+    }
+    var d = t[i + 1];
+    var e: u8 = 0;
+    if i + 2 < n {
+        e = t[i + 2];
+    }
+    if fold {
+        if d >= 65 && d <= 90 {
+            d += 32;
+        }
+        if e >= 65 && e <= 90 {
+            e += 32;
+        }
+    }
+    if d == 115 || d == 116 || d == 109 || d == 100 {
+        return 2;
+    }
+    if (d == 114 && e == 101) || (d == 118 && e == 101) || (d == 108 && e == 108) {
+        return 3;
+    }
+    return 0;
+}
+
+/// The end of the run of at most `most` characters of class `k` from `i`.
+fn pre_run(u: &tensor<i64, [?, ?]>, t: &tensor<u8, [?]>, i: i64, k: i64, most: i64) -> i64 {
+    var e = i;
+    var count: i64 = 0;
+    while e < shape(t, 0) && count < most && pre_class(u, t, e) == k {
+        e += utf8_len_at(t, e);
+        count += 1;
+    }
+    return e;
+}
+
+/// The end of a white-space piece at `i` (`\s+(?!\S)|\s+`): the run, less its last
+/// character when something follows it.
+fn pre_spaces(u: &tensor<i64, [?, ?]>, t: &tensor<u8, [?]>, i: i64) -> i64 {
+    var e = i;
+    var last = i;
+    while e < shape(t, 0) && pre_class(u, t, e) == 3 {
+        last = e;
+        e += utf8_len_at(t, e);
+    }
+    if e < shape(t, 0) && last > i {
+        return last;
+    }
+    return e;
+}
+
+/// The end of the GPT-2 piece at `i`:
+/// `'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+`.
+fn pre_gpt2(u: &tensor<i64, [?, ?]>, t: &tensor<u8, [?]>, i: i64) -> i64 {
+    let c = pre_contraction(t, i, false);
+    if c > 0 {
+        return i + c;
+    }
+    var j = i;
+    if t[i] == 32 && i + 1 < shape(t, 0) && pre_class(u, t, i + 1) != 3 {
+        j = i + 1;
+    }
+    let k = pre_class(u, t, j);
+    if k != 3 {
+        return pre_run(u, t, j, k, shape(t, 0));
+    }
+    return pre_spaces(u, t, i);
+}
+
+/// The end of the Llama 3 piece at `i`: `(?i:'s|'t|'re|'ve|'m|'ll|'d)|
+/// [^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`.
+fn pre_llama3(u: &tensor<i64, [?, ?]>, t: &tensor<u8, [?]>, i: i64) -> i64 {
+    let n = shape(t, 0);
+    let c = pre_contraction(t, i, true);
+    if c > 0 {
+        return i + c;
+    }
+    let k = pre_class(u, t, i);
+    let next = i + utf8_len_at(t, i);
+    if k == 1 {
+        return pre_run(u, t, i, 1, n);
+    }
+    if k != 2 && t[i] != 10 && t[i] != 13 && next < n && pre_class(u, t, next) == 1 {
+        return pre_run(u, t, next, 1, n);
+    }
+    if k == 2 {
+        return pre_run(u, t, i, 2, 3);
+    }
+    var j = i;
+    if t[i] == 32 && next < n && pre_class(u, t, next) == 0 {
+        j = next;
+    }
+    if pre_class(u, t, j) == 0 {
+        var e = pre_run(u, t, j, 0, n);
+        while e < n && (t[e] == 10 || t[e] == 13) {
+            e += 1;
+        }
+        return e;
+    }
+    // White space: up to its last newline if it has one.
+    var e = i;
+    var nl: i64 = -1;
+    while e < n && pre_class(u, t, e) == 3 {
+        if t[e] == 10 || t[e] == 13 {
+            nl = e;
+        }
+        e += utf8_len_at(t, e);
+    }
+    if nl >= 0 {
+        return nl + 1;
+    }
+    return pre_spaces(u, t, i);
+}
+
+/// The end of the piece of `t` at `i` under pre-tokenizer `pre` (`u` from
+/// `unicode_ranges`).
+fn pretok_end(u: &tensor<i64, [?, ?]>, t: &tensor<u8, [?]>, i: i64, pre: i64) -> i64 {
+    if pre == PRE_LLAMA3 {
+        return pre_llama3(u, t, i);
+    }
+    return pre_gpt2(u, t, i);
+}

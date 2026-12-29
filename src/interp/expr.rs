@@ -267,7 +267,7 @@ impl<'p> Interp<'p> {
         if tt.is_tensor() {
             return self.tensor_assign(target, op, value);
         }
-        if tt.is_primitive() {
+        if tt.is_primitive() && tt != Type::STR {
             // Scalars: compute, then update the variable or element in place.
             let v = self.eval_scalar(value)?;
             let loc = self.place(target)?;

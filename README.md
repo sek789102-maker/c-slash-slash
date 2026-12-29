@@ -41,6 +41,11 @@ print("multiples of 7:", regs[0]);
   1-/2-/3-D convolution and pooling, mixture of experts, Mamba state-space blocks,
   diffusion (DDPM / DDIM) and graph networks (GCN, GAT) — all differentiable
   ([docs/models.md](docs/models.md)).
+- **LLM inference:** GGUF and safetensors files (ggml quantizations bit-exact), BPE
+  tokenizers equal to Hugging Face's, a Llama-architecture model with a multi-sequence
+  KV cache (int8, sliding window), int8 / int4 / 1.58-bit weights, speculative
+  decoding, continuous batching, JSON-constrained output and an OpenAI-compatible
+  server that runs on the Android app too ([docs/inference.md](docs/inference.md)).
 - **Core language:** `fn` / `inline fn`, `struct`, `&T` / `&mut T`, `if/while/for`,
   `break/continue/return`, `import "file.c2";`, ownership with compile-time
   use-after-move errors (RAII, no GC), pointers, `*volatile` MMIO, `atomic<T>`,
@@ -118,6 +123,8 @@ hand-written loops. NumPy's BLAS is still faster than C//'s GEMM at this size.
 | `examples/transformer_moe.c2` | the same with a top-2 mixture of experts |
 | `examples/vision_graph.c2` | 2-D / 3-D CNNs, GCN and GAT node classification |
 | `examples/mamba_diffusion.c2` | a Mamba block with long memory; a diffusion model sampled with DDIM |
+| `examples/tiny_llm.c2` | text → BPE tokenizer → trained Llama → GGUF file → loaded back → generated text |
+| `examples/llm_server.c2` | an OpenAI-compatible server for a GGUF model (streaming, JSON mode, batching) |
 
 ## Architecture
 

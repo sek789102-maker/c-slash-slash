@@ -1,0 +1,160 @@
+// std/http.c2 — a small HTTP/1.1 server toolkit over the `tcp_*` builtins: reading a
+// request (request line, headers, a `Content-Length` body), plain responses, and
+// server-sent events (`text/event-stream`, the streaming form of the OpenAI API). Each
+// response closes its connection.
+
+import "std/binary.c2";
+
+/// A request; `ok` is false if the connection closed or sent something malformed.
+struct HttpRequest {
+    ok: bool,
+    method: tensor<u8, [?]>,
+    path: tensor<u8, [?]>,
+    body: tensor<u8, [?]>,
+}
+
+/// True if bytes `t` are exactly `s`.
+fn bytes_is(t: &tensor<u8, [?]>, s: str) -> bool {
+    let b = bytes(s);
+    return shape(t, 0) == shape(b, 0) && bytes_eq(t, 0, shape(t, 0), b);
+}
+
+/// Lower-case ASCII of byte `c`.
+fn ascii_lower(c: u8) -> u8 {
+    if c >= 65 && c <= 90 {
+        return c + 32;
+    }
+    return c;
+}
+
+/// The value of header `name` (lower case) in the header block `h[0..end]`, or empty.
+fn http_header(h: &tensor<u8, [?]>, end: i64, name: str) -> tensor<u8, [?]> {
+    let want = bytes(name);
+    let n = shape(want, 0);
+    var i = bytes_find(h, "\r\n", 0) + 2;
+    while i > 1 && i < end {
+        var line_end = bytes_find(h, "\r\n", i);
+        if line_end < 0 || line_end > end {
+            line_end = end;
+        }
+        var same = line_end - i > n && h[i + n] == 58;
+        for k in 0..n {
+            same = same && i + k < line_end && ascii_lower(h[i + k]) == want[k];
+        }
+        if same {
+            var a = i + n + 1;
+            while a < line_end && (h[a] == 32 || h[a] == 9) {
+                a += 1;
+            }
+            return bytes_slice(h, a, line_end);
+        }
+        i = line_end + 2;
+    }
+    return zeros(0);
+}
+
+/// The decimal number in `t`, or -1.
+fn ascii_int(t: &tensor<u8, [?]>) -> i64 {
+    var v: i64 = 0;
+    if shape(t, 0) == 0 {
+        return -1;
+    }
+    for i in 0..shape(t, 0) {
+        if t[i] < 48 || t[i] > 57 {
+            return -1;
+        }
+        v = v * 10 + (t[i] - 48) as i64;
+    }
+    return v;
+}
+
+/// Reads one request from `conn`, waiting up to `ms` milliseconds for each part; the
+/// body is capped at `max_body` bytes.
+fn http_read(conn: i64, ms: i64, max_body: i64) -> HttpRequest {
+    var buf = buf_new();
+    var head_end: i64 = -1;
+    while head_end < 0 {
+        let part = tcp_read(conn, 65536, ms);
+        if shape(part, 0) == 0 || buf.len > 65536 {
+            return HttpRequest { ok: false, method: zeros(0), path: zeros(0), body: zeros(0) };
+        }
+        buf_add(buf, part);
+        head_end = bytes_find(buf_bytes(buf), "\r\n\r\n", 0);
+    }
+    let all = buf_bytes(buf);
+    let sp1 = bytes_find(all, " ", 0);
+    var sp2: i64 = -1;
+    if sp1 >= 0 {
+        sp2 = bytes_find(all, " ", sp1 + 1);
+    }
+    let len = ascii_int(http_header(all, head_end, "content-length"));
+    if sp1 < 0 || sp2 < 0 || sp2 > head_end || len > max_body {
+        return HttpRequest { ok: false, method: zeros(0), path: zeros(0), body: zeros(0) };
+    }
+    let start = head_end + 4;
+    var body = buf_new();
+    buf_add(body, bytes_slice(all, start, shape(all, 0)));
+    while body.len < len {
+        let part = tcp_read(conn, 65536, ms);
+        if shape(part, 0) == 0 {
+            return HttpRequest { ok: false, method: zeros(0), path: zeros(0), body: zeros(0) };
+        }
+        buf_add(body, part);
+    }
+    var keep = max(len, 0);
+    keep = min(keep, body.len);
+    return HttpRequest { ok: true, method: bytes_slice(all, 0, sp1), path: bytes_slice(all, sp1 + 1, sp2), body: bytes_slice(buf_bytes(body), 0, keep) };
+}
+
+/// The reason phrase of a status code.
+fn http_reason(status: i64, b: &mut Buf) {
+    if status == 200 {
+        buf_str(b, "OK");
+    } else if status == 400 {
+        buf_str(b, "Bad Request");
+    } else if status == 404 {
+        buf_str(b, "Not Found");
+    } else if status == 405 {
+        buf_str(b, "Method Not Allowed");
+    } else {
+        buf_str(b, "Error");
+    }
+}
+
+/// Sends a complete response and closes the connection.
+fn http_respond(conn: i64, status: i64, content_type: str, body: &tensor<u8, [?]>) -> bool {
+    var b = buf_new();
+    buf_str(b, "HTTP/1.1 ");
+    buf_int(b, status);
+    buf_byte(b, 32);
+    http_reason(status, b);
+    buf_str(b, "\r\nContent-Type: ");
+    buf_str(b, content_type);
+    buf_str(b, "\r\nContent-Length: ");
+    buf_int(b, shape(body, 0));
+    buf_str(b, "\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+    buf_add(b, body);
+    let ok = tcp_write(conn, buf_bytes(b));
+    tcp_close(conn);
+    return ok;
+}
+
+/// Starts a server-sent event stream (the response body runs until the connection closes).
+fn http_sse_start(conn: i64) -> bool {
+    return tcp_write(conn, bytes("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"));
+}
+
+/// Sends one event `data: <payload>`.
+fn http_sse_event(conn: i64, payload: &tensor<u8, [?]>) -> bool {
+    var b = buf_new();
+    buf_str(b, "data: ");
+    buf_add(b, payload);
+    buf_str(b, "\n\n");
+    return tcp_write(conn, buf_bytes(b));
+}
+
+/// Ends the stream with `data: [DONE]` and closes the connection.
+fn http_sse_end(conn: i64) {
+    tcp_write(conn, bytes("data: [DONE]\n\n"));
+    tcp_close(conn);
+}

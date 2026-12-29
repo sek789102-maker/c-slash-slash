@@ -11,6 +11,7 @@ mod model;
 mod nn;
 pub mod num;
 mod place;
+mod sys;
 mod tensor;
 pub mod value;
 
@@ -22,6 +23,7 @@ use crate::types::Type;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::sync::Arc;
 use value::{cell, Buf, Loc, Value};
 
@@ -61,11 +63,18 @@ pub struct Options {
     pub files: Vec<(String, String)>,
     /// Stop at the first NaN / infinity stored by a declaration or assignment.
     pub nan_check: bool,
+    /// The program's arguments (`arg_count`, `arg`).
+    pub args: Vec<String>,
+    /// Write output to stdout as it is printed instead of collecting it.
+    pub stream: bool,
+    /// Also append the output here as it is printed, for another thread to show while
+    /// the program runs (the Android app does).
+    pub live: Option<Arc<Mutex<Vec<u8>>>>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { tmp_dir: None, max_output: 16 << 20, cancel: None, files: Vec::new(), nan_check: false }
+        Options { tmp_dir: None, max_output: 16 << 20, cancel: None, files: Vec::new(), nan_check: false, args: Vec::new(), stream: false, live: None }
     }
 }
 
@@ -184,6 +193,10 @@ struct Interp<'p> {
     out: Vec<u8>,
     /// Autodiff tape (`__tape_push` / `__tape_pop`).
     tape: Vec<Value>,
+    /// Open sockets by handle.
+    net: Vec<Option<sys::Sock>>,
+    /// Bytes printed so far when streaming.
+    printed: usize,
     opts: &'p Options,
     start: std::time::Instant,
 }
@@ -209,6 +222,8 @@ impl<'p> Interp<'p> {
             mmio: None,
             out: Vec::new(),
             tape: Vec::new(),
+            net: Vec::new(),
+            printed: 0,
             opts,
             start: std::time::Instant::now(),
         }
@@ -231,7 +246,18 @@ impl<'p> Interp<'p> {
     }
 
     fn emit_bytes(&mut self, bytes: &[u8]) -> R<()> {
+        if self.opts.stream {
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
+            let _ = out.write_all(bytes);
+            let _ = out.flush();
+            self.printed += bytes.len();
+            return Ok(());
+        }
         self.out.extend_from_slice(bytes);
+        if let Some(live) = &self.opts.live {
+            live.lock().unwrap().extend_from_slice(bytes);
+        }
         if self.out.len() > self.opts.max_output {
             return fail("output limit reached");
         }
